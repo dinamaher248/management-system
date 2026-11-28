@@ -40,6 +40,7 @@ class _PurchaseFormState extends State<PurchaseForm> with FormSaver {
     return AppFormScreen(
       title: 'فاتورة شراء',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addPurchase(
           supplierId: requireValue(_supplierId, 'اختر المورد'),

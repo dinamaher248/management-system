@@ -35,6 +35,7 @@ class _SupplierFormState extends State<SupplierForm> with FormSaver {
     return AppFormScreen(
       title: 'مورد جديد',
       saving: saving,
+      error: error,
       onSave: () => save(() async {
         final amount = numberOf(_balance);
         await di.sl<OperationsService>().addSupplier(

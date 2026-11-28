@@ -31,6 +31,7 @@ class _ProductFormState extends State<ProductForm> with FormSaver {
     return AppFormScreen(
       title: 'صنف جديد',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addProduct(
           name: _name.text,

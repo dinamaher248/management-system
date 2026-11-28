@@ -41,6 +41,7 @@ class _SupplierPaymentFormState extends State<SupplierPaymentForm> with FormSave
     return AppFormScreen(
       title: 'سداد مورد',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().paySupplier(
           supplierId: requireValue(_supplierId, 'اختر المورد'),

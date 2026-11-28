@@ -31,6 +31,7 @@ class _CustodyFormState extends State<CustodyForm> with FormSaver {
     return AppFormScreen(
       title: 'عهدة جديدة',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().giveCustody(
           holder: _holder.text,

@@ -25,9 +25,9 @@ class _DesignGalleryState extends State<DesignGallery> {
   );
 
   void _openForm() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => AppFormScreen(
+    showAppForm(
+      context,
+      AppFormScreen(
           title: 'فاتورة شراء',
           onSave: () => Navigator.of(context).pop(),
           fields: [
@@ -51,7 +51,6 @@ class _DesignGalleryState extends State<DesignGallery> {
             const AppTextField(label: 'ملاحظات'),
           ],
         ),
-      ),
     );
   }
 

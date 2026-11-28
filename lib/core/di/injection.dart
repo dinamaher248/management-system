@@ -74,6 +74,7 @@ import '../services/inventory_service.dart';
 import '../services/pdf_service.dart';
 import '../services/reporting_service.dart';
 import '../services/operations_service.dart';
+import '../services/print_service.dart';
 import '../services/treasury_service.dart';
 import '../services/wac_service.dart';
 
@@ -83,6 +84,7 @@ Future<void> init() async {
   // Services
   sl.registerLazySingleton<DatabaseService>(() => DatabaseService());
   sl.registerLazySingleton<PdfService>(() => PdfService());
+  sl.registerLazySingleton<PrintService>(() => PrintService());
   sl.registerLazySingleton<BackupService>(
     () => BackupService(sl<DatabaseService>()),
   );

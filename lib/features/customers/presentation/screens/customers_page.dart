@@ -44,7 +44,7 @@ class CustomersPage extends StatelessWidget {
                 child: SimpleTable<CustomerRow>(
                   rows: rows,
                   emptyText: 'لا يوجد عملاء',
-                  onRowTap: (c) => openForm(context, CustomerCardScreen(customerId: c.id)),
+                  onRowTap: (c) => openPanel(context, CustomerCardScreen(customerId: c.id)),
                   columns: [
                     TableColumnDef(title: 'العميل', flex: 2, cell: (_, r) => Text(r.name)),
                     TableColumnDef(title: 'الهاتف', cell: (_, r) => Text(r.phone)),

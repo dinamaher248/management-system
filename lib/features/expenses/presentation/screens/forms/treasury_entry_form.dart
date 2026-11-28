@@ -30,6 +30,7 @@ class _TreasuryEntryFormState extends State<TreasuryEntryForm> with FormSaver {
     return AppFormScreen(
       title: 'إيداع / سحب',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addTreasuryEntry(
           deposit: _deposit,

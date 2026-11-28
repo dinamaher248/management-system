@@ -30,6 +30,7 @@ class _ExpenseFormState extends State<ExpenseForm> with FormSaver {
     return AppFormScreen(
       title: 'مصروف جديد',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addExpense(
           amount: numberOf(_amount),

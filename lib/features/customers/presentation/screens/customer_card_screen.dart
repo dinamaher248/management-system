@@ -24,10 +24,9 @@ class CustomerCardScreen extends StatelessWidget {
         () => ops.customerCard(customerId),
         ops.changes,
       )..load(),
-      child: Scaffold(
-        backgroundColor: AppTokens.background,
-        appBar: AppBar(title: const Text('بطاقة العميل')),
-        body: DefaultTabController(
+      child: OverlayPanel(
+        title: 'بطاقة العميل',
+        child: DefaultTabController(
           length: 3,
           child: PageBody<CustomerCardData>(
             builder: (context, data) {

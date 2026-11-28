@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../app_tokens.dart';
 
-/// The only five pages of the app.
-enum AppPage { purchases, sales, customers, inventory, expenses }
+/// The app's pages: the five work pages, then invoices & accounts last.
+enum AppPage { purchases, sales, customers, inventory, expenses, accounts }
 
 extension AppPageInfo on AppPage {
   String get label => switch (this) {
@@ -12,6 +12,7 @@ extension AppPageInfo on AppPage {
         AppPage.customers => 'العملاء',
         AppPage.inventory => 'المخزون',
         AppPage.expenses => 'المصروفات',
+        AppPage.accounts => 'الفواتير والحسابات',
       };
 
   IconData get icon => switch (this) {
@@ -20,11 +21,12 @@ extension AppPageInfo on AppPage {
         AppPage.customers => Icons.people_outline,
         AppPage.inventory => Icons.inventory_2_outlined,
         AppPage.expenses => Icons.account_balance_wallet_outlined,
+        AppPage.accounts => Icons.print_outlined,
       };
 }
 
-/// Component 6: sidebar with only the 5 pages (icon + word) and a small
-/// settings gear at the bottom (not a sixth page).
+/// Component 6: sidebar with the pages (icon + word) and a small settings
+/// gear at the bottom (settings is not a page).
 class AppSidebar extends StatelessWidget {
   const AppSidebar({
     super.key,

@@ -58,7 +58,7 @@ class SalesPage extends StatelessWidget {
                 emptyText: 'لا توجد مبيعات',
                 onRowTap: (s) {
                   final id = s.customerId;
-                  if (id != null) openForm(context, CustomerCardScreen(customerId: id));
+                  if (id != null) openPanel(context, CustomerCardScreen(customerId: id));
                 },
                 columns: [
                   TableColumnDef(title: 'التاريخ', cell: (_, r) => Text(AppConfig.displayDate(r.date))),

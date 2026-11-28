@@ -33,6 +33,7 @@ class _CollectionFormState extends State<CollectionForm> with FormSaver {
     return AppFormScreen(
       title: 'تحصيل من ${c.name}',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().collectFromCustomer(
           customerId: c.id,

@@ -373,3 +373,107 @@ class ExpensesPageData {
   double get netProfit => grossProfit - totalExpenses;
   double get openCustody => custodies.fold(0, (s, c) => s + c.amount);
 }
+
+// ── Invoices & accounts ───────────────────────────────────────────
+
+/// A sale or purchase invoice on the Invoices & Accounts page.
+class InvoiceRow {
+  const InvoiceRow({
+    required this.isSale,
+    required this.id,
+    required this.number,
+    required this.date,
+    required this.party,
+    required this.items,
+    required this.total,
+    required this.paid,
+  });
+
+  factory InvoiceRow.sale(SaleRow s) => InvoiceRow(
+        isSale: true,
+        id: s.id,
+        number: s.number,
+        date: s.date,
+        party: s.customerName,
+        items: '${s.productName} × ${_qtyText(s.quantity)} @ ${_qtyText(s.unitPrice)}',
+        total: s.amount,
+        paid: s.paid,
+      );
+
+  factory InvoiceRow.purchase(PurchaseRow p) => InvoiceRow(
+        isSale: false,
+        id: p.id,
+        number: p.number,
+        date: p.date,
+        party: p.supplierName,
+        items: p.items,
+        total: p.total,
+        paid: p.paid,
+      );
+
+  final bool isSale;
+  final int id;
+  final String number;
+  final String date;
+  final String party;
+  final String items;
+  final double total;
+  final double paid;
+
+  double get remaining => total - paid;
+  String get kindLabel => isSale ? 'فاتورة بيع' : 'فاتورة شراء';
+}
+
+String _qtyText(double v) =>
+    v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+/// One line of an account statement (كشف حساب) with the running balance.
+class StatementLine {
+  const StatementLine({
+    required this.date,
+    required this.description,
+    required this.debit,
+    required this.credit,
+    required this.balance,
+  });
+
+  final String date;
+  final String description;
+
+  /// Raises the balance (customer: a sale; supplier: a purchase).
+  final double debit;
+
+  /// Lowers the balance (customer: a payment; supplier: what we paid).
+  final double credit;
+  final double balance;
+}
+
+class AccountStatement {
+  const AccountStatement({
+    required this.isCustomer,
+    required this.id,
+    required this.name,
+    required this.lines,
+  });
+
+  final bool isCustomer;
+  final int id;
+  final String name;
+  final List<StatementLine> lines;
+
+  double get totalDebit => lines.fold(0, (s, l) => s + l.debit);
+  double get totalCredit => lines.fold(0, (s, l) => s + l.credit);
+  double get balance => lines.isEmpty ? 0 : lines.last.balance;
+}
+
+class AccountsPageData {
+  const AccountsPageData({
+    required this.invoices,
+    required this.customers,
+    required this.suppliers,
+  });
+
+  final List<InvoiceRow> invoices;
+  final List<CustomerRow> customers;
+  final List<SupplierRow> suppliers;
+}

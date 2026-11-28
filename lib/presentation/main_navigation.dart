@@ -5,6 +5,7 @@ import '../core/design/design.dart';
 import '../core/di/injection.dart' as di;
 import '../core/services/operations_service.dart';
 import '../core/utils/widgets/header_widget.dart';
+import '../features/accounts/presentation/screens/accounts_page.dart';
 import '../features/customers/presentation/cubit/customers_cubit.dart';
 import '../features/customers/presentation/screens/customers_page.dart';
 import '../features/dashboard/presentation/cubit/dashboard_cubit.dart';
@@ -15,8 +16,9 @@ import '../features/invoices/presentation/screens/sales_page.dart';
 import '../features/purchases/presentation/screens/purchases_page.dart';
 import '../features/settings/presentation/screens/settings_screen.dart';
 
-/// App shell: the dashboard is the home screen; the sidebar holds only the
-/// five pages, with settings as a small gear under them.
+/// App shell: the dashboard is the home screen; the sidebar holds the five
+/// pages plus invoices & accounts, with settings as a small gear under them.
+/// Every add / card / settings opens as a window over the current page.
 class NavigationShell extends StatefulWidget {
   const NavigationShell({super.key});
 
@@ -54,13 +56,9 @@ class _NavigationShellState extends State<NavigationShell> {
   }
 
   void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('الإعدادات')),
-          body: const SettingsScreen(),
-        ),
-      ),
+    showAppPanel(
+      context,
+      const OverlayPanel(title: 'الإعدادات', child: SettingsScreen()),
     );
   }
 
@@ -98,6 +96,7 @@ class _NavigationShellState extends State<NavigationShell> {
                         CustomersPage(),
                         StockPage(),
                         ExpensesPage(),
+                        AccountsPage(),
                       ],
                     ),
                   ),

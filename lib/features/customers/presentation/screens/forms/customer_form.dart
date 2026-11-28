@@ -31,6 +31,7 @@ class _CustomerFormState extends State<CustomerForm> with FormSaver {
     return AppFormScreen(
       title: 'عميل جديد',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addCustomer(
           name: _name.text,

@@ -9,6 +9,13 @@ import 'reporting_service.dart';
 import 'treasury_service.dart';
 
 /// A business rule was broken. [message] is Arabic and safe to show.
+/// Quantity text without trailing zeros.
+class Fmt0 {
+  Fmt0._();
+  static String q(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+}
+
 class OperationException implements Exception {
   const OperationException(this.message);
   final String message;
@@ -198,6 +205,170 @@ class OperationsService {
       cogs: fs.totalCogs,
       totalExpenses: fs.totalOperatingExpenses,
     );
+  }
+
+  /// All invoices (sales + purchases), newest first.
+  Future<List<InvoiceRow>> invoices() async {
+    final list = [
+      for (final s in await sales()) InvoiceRow.sale(s),
+      for (final p in await purchases()) InvoiceRow.purchase(p),
+    ];
+    list.sort((a, b) {
+      final d = b.date.compareTo(a.date);
+      return d != 0 ? d : b.id.compareTo(a.id);
+    });
+    return list;
+  }
+
+  Future<AccountsPageData> accountsPage() async => AccountsPageData(
+        invoices: await invoices(),
+        customers: await customers(),
+        suppliers: await suppliers(),
+      );
+
+  static AccountStatement _statement({
+    required bool isCustomer,
+    required int id,
+    required String name,
+    required double opening,
+    required List<({String date, String desc, double debit, double credit, String order})> moves,
+  }) {
+    moves.sort((a, b) => a.order.compareTo(b.order));
+    var balance = opening;
+    final lines = <StatementLine>[
+      StatementLine(
+        date: '',
+        description: 'رصيد افتتاحي',
+        debit: opening > 0 ? opening : 0,
+        credit: opening < 0 ? -opening : 0,
+        balance: opening,
+      ),
+    ];
+    for (final m in moves) {
+      balance += m.debit - m.credit;
+      lines.add(StatementLine(
+        date: m.date,
+        description: m.desc,
+        debit: m.debit,
+        credit: m.credit,
+        balance: balance,
+      ));
+    }
+    return AccountStatement(isCustomer: isCustomer, id: id, name: name, lines: lines);
+  }
+
+  /// كشف حساب عميل: sales raise the balance, every payment lowers it
+  /// (cash with the sale and later collections).
+  Future<AccountStatement> customerStatement(int customerId) async {
+    final c = await _db.query('SELECT * FROM customers WHERE id = ?', [customerId]);
+    if (c.isEmpty) throw const OperationException('العميل غير موجود');
+    final customer = CustomerRow.fromMap(c.first);
+    final sales = await _db.query(
+      "$_salesSelect WHERE i.customer_id = ? AND COALESCE(i.status, '') != 'cancelled'",
+      [customerId],
+    );
+    final cashWithSale = await _db.query(
+      "SELECT related_id, SUM(amount) AS a FROM treasury_transactions "
+      "WHERE related_type = 'invoice' GROUP BY related_id",
+    );
+    final cashBySale = {
+      for (final r in cashWithSale)
+        (r['related_id'] as int?): (r['a'] as num?)?.toDouble() ?? 0.0,
+    };
+    final pays = await _db.query(
+      "SELECT id, COALESCE(date, created_at) AS date, amount, created_at FROM payments "
+      "WHERE customer_id = ? AND COALESCE(type, 'collect') = 'collect'",
+      [customerId],
+    );
+    final moves = <({String date, String desc, double debit, double credit, String order})>[];
+    for (final r in sales) {
+      final s = SaleRow.fromMap(r);
+      final created = r['created_at']?.toString() ?? '';
+      moves.add((
+        date: s.date,
+        desc: 'فاتورة بيع ${s.number} — ${s.productName} × ${Fmt0.q(s.quantity)}',
+        debit: s.amount,
+        credit: 0,
+        order: '${s.date}|$created|a',
+      ));
+      final cash = cashBySale[s.id] ?? 0;
+      if (cash > 0) {
+        moves.add((
+          date: s.date,
+          desc: 'نقدي مع الفاتورة ${s.number}',
+          debit: 0,
+          credit: cash,
+          order: '${s.date}|$created|b',
+        ));
+      }
+    }
+    for (final r in pays) {
+      final date = r['date'].toString();
+      final d = date.length >= 10 ? date.substring(0, 10) : date;
+      moves.add((
+        date: d,
+        desc: 'تحصيل',
+        debit: 0,
+        credit: (r['amount'] as num).toDouble(),
+        order: '$d|${r['created_at']}|c',
+      ));
+    }
+    return _statement(
+      isCustomer: true,
+      id: customer.id,
+      name: customer.name,
+      opening: customer.openingDebt,
+      moves: moves,
+    );
+  }
+
+  /// كشف حساب مورد: purchases raise what we owe, payments lower it.
+  /// A negative balance means the supplier owes us.
+  Future<AccountStatement> supplierStatement(int supplierId) async {
+    final s = await _db.query('SELECT * FROM suppliers WHERE id = ?', [supplierId]);
+    if (s.isEmpty) throw const OperationException('المورد غير موجود');
+    final name = s.first['name'].toString();
+    final opening = (s.first['opening_balance'] as num?)?.toDouble() ?? 0;
+    final moves = <({String date, String desc, double debit, double credit, String order})>[];
+    for (final r in await _db.query(
+      'SELECT * FROM purchase_documents WHERE supplier_id = ?',
+      [supplierId],
+    )) {
+      final date = r['purchase_date'].toString();
+      final created = r['created_at']?.toString() ?? '';
+      final total = (r['total_amount'] as num?)?.toDouble() ?? 0;
+      final paid = (r['paid_amount'] as num?)?.toDouble() ?? 0;
+      moves.add((
+        date: date,
+        desc: 'فاتورة شراء ${r['document_number']}',
+        debit: total,
+        credit: 0,
+        order: '$date|$created|a',
+      ));
+      if (paid > 0) {
+        moves.add((
+          date: date,
+          desc: 'مدفوع مع الفاتورة ${r['document_number']}',
+          debit: 0,
+          credit: paid,
+          order: '$date|$created|b',
+        ));
+      }
+    }
+    for (final r in await _db.query(
+      'SELECT * FROM supplier_payments WHERE supplier_id = ?',
+      [supplierId],
+    )) {
+      final date = r['payment_date'].toString();
+      moves.add((
+        date: date,
+        desc: 'سداد للمورد',
+        debit: 0,
+        credit: (r['amount'] as num).toDouble(),
+        order: '$date|${r['created_at']}|c',
+      ));
+    }
+    return _statement(isCustomer: false, id: supplierId, name: name, opening: opening, moves: moves);
   }
 
   // ════════════════════════════════════════════════════════════════

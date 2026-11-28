@@ -33,6 +33,7 @@ class _SettleCustodyFormState extends State<SettleCustodyForm> with FormSaver {
     return AppFormScreen(
       title: 'تسوية عهدة ${c.holder}',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().settleCustody(
           custodyId: c.id,

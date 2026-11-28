@@ -199,4 +199,41 @@ void main() {
     expect(await db.getHubStock(1, potatoes), 12);
     expect(await db.getHubStock(2, potatoes), 0);
   });
+
+  test('statements: running balance matches the customer and supplier balances', () async {
+    final supplierId = await ops.addSupplier(name: 'أجياد', openingBalance: 500);
+    await ops.addPurchase(
+      supplierId: supplierId,
+      productId: potatoes,
+      quantity: 10,
+      unitCost: 100,
+      paid: 300,
+      date: day,
+    );
+    await ops.paySupplier(supplierId: supplierId, amount: 1500, date: '2026-11-21');
+
+    final ss = await ops.supplierStatement(supplierId);
+    expect(ss.lines.first.balance, 500);
+    expect(ss.balance, (await ops.suppliers()).single.balance);
+    expect(ss.balance, -300); // supplier owes us
+
+    final customerId = await ops.addCustomer(name: 'مطعم', openingDebt: 100);
+    await ops.addSale(
+      customerId: customerId,
+      productId: potatoes,
+      quantity: 2,
+      unitPrice: 200,
+      paid: 150,
+      date: day,
+    );
+    await ops.collectFromCustomer(customerId: customerId, amount: 50, date: '2026-11-22');
+
+    final cs = await ops.customerStatement(customerId);
+    expect(cs.balance, 300); // 100 + 400 - 150 - 50
+    expect(cs.balance, (await ops.customerCard(customerId)).customer.balance);
+
+    final invoices = await ops.invoices();
+    expect(invoices.where((i) => i.isSale).length, 1);
+    expect(invoices.where((i) => !i.isSale).length, 1);
+  });
 }

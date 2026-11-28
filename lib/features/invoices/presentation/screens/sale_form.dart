@@ -40,6 +40,7 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
     return AppFormScreen(
       title: 'فاتورة بيع',
       saving: saving,
+      error: error,
       onSave: () => save(
         () => di.sl<OperationsService>().addSale(
           customerId: requireValue(_customerId, 'اختر العميل'),
