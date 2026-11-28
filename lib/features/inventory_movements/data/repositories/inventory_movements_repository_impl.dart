@@ -17,12 +17,4 @@ class InventoryMovementsRepositoryImpl implements InventoryMovementsRepository {
     final rows = await _ds.fetchForProduct(productId);
     return rows.map((r) => InventoryMovement.fromMap(Map<String, dynamic>.from(r))).toList();
   }
-
-  @override
-  Future<List<Map<String, Object?>>> getPendingSyncOutbox() =>
-      _ds.fetchPendingSyncOutbox();
-
-  @override
-  Future<void> markOutboxExported(int id) => _ds.markOutboxExported(id);
 }
-

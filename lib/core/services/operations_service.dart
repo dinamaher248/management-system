@@ -1,0 +1,583 @@
+import 'package:flutter/foundation.dart';
+
+import '../config/app_config.dart';
+import '../database/database_service.dart';
+import '../database/ledger_sql.dart';
+import 'inventory_service.dart';
+import 'operations_models.dart';
+import 'reporting_service.dart';
+import 'treasury_service.dart';
+
+/// A business rule was broken. [message] is Arabic and safe to show.
+class OperationException implements Exception {
+  const OperationException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+/// One place for every operation of the five pages.
+///
+/// Suppliers, stock, purchases and sales stay linked here: a purchase raises
+/// stock and the supplier balance, a sale lowers stock and raises the customer
+/// balance, and every money movement appears on the treasury page (built from
+/// [ledgerSql]). After each successful write [changes] ticks so every open page
+/// and the dashboard reload.
+class OperationsService {
+  OperationsService(this._db, this._inventory, this._treasury, this._reporting);
+
+  final DatabaseService _db;
+  final InventoryService _inventory;
+  final TreasuryService _treasury;
+  final ReportingService _reporting;
+
+  final ValueNotifier<int> changes = ValueNotifier<int>(0);
+  void _changed() => changes.value++;
+
+  static String _now() => DateTime.now().toIso8601String();
+  static String _ref(String prefix) =>
+      '$prefix${DateTime.now().microsecondsSinceEpoch}';
+
+  static void _checkDate(String isoDate) {
+    if (isoDate.compareTo(AppConfig.openingDateIso) < 0) {
+      throw const OperationException(
+        'لا يمكن تسجيل عملية قبل تاريخ الافتتاح 19/11/2026',
+      );
+    }
+  }
+
+  static void _checkPositive(double v, String what) {
+    if (v <= 0) throw OperationException('$what يجب أن يكون أكبر من صفر');
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  // Reads
+  // ════════════════════════════════════════════════════════════════
+
+  Future<List<OptionItem>> productOptions() async {
+    final rows = await _db.getProducts();
+    return [for (final r in rows) OptionItem(r['id'] as int, r['name'] as String)];
+  }
+
+  Future<List<SupplierRow>> suppliers() async {
+    final rows = await _db.query('''
+      SELECT s.*,
+        COALESCE((SELECT SUM(pd.total_amount) FROM purchase_documents pd
+                  WHERE pd.supplier_id = s.id), 0) AS total_purchases,
+        COALESCE((SELECT SUM(pd.paid_amount) FROM purchase_documents pd
+                  WHERE pd.supplier_id = s.id), 0)
+        + COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp
+                  WHERE sp.supplier_id = s.id), 0) AS total_paid
+      FROM suppliers s
+      WHERE s.is_active = 1
+      ORDER BY s.name
+    ''');
+    return rows.map(SupplierRow.fromMap).toList();
+  }
+
+  Future<List<PurchaseRow>> purchases() async {
+    final rows = await _db.query('''
+      SELECT pd.*, COALESCE(s.name, '') AS supplier_name,
+        COALESCE((SELECT GROUP_CONCAT(p.name || ' × ' || pl.quantity, '، ')
+                  FROM purchase_lines pl JOIN products p ON p.id = pl.product_id
+                  WHERE pl.purchase_id = pd.id), '') AS items
+      FROM purchase_documents pd
+      LEFT JOIN suppliers s ON s.id = pd.supplier_id
+      ORDER BY pd.purchase_date DESC, pd.id DESC
+    ''');
+    return rows.map(PurchaseRow.fromMap).toList();
+  }
+
+  Future<PurchasesPageData> purchasesPage() async => PurchasesPageData(
+        purchases: await purchases(),
+        suppliers: await suppliers(),
+        products: await productOptions(),
+      );
+
+  Future<List<CustomerRow>> customers() async {
+    final rows = await _db.query(
+      'SELECT * FROM customers WHERE COALESCE(is_archived, 0) = 0 ORDER BY name',
+    );
+    return rows.map(CustomerRow.fromMap).toList();
+  }
+
+  static const _salesSelect = '''
+    SELECT i.*, COALESCE(p.name, i.transaction_type) AS product_name
+    FROM invoices i
+    LEFT JOIN products p ON p.id = i.product_id
+  ''';
+
+  Future<List<SaleRow>> sales() async {
+    final rows = await _db.query(
+      "$_salesSelect WHERE COALESCE(i.status, '') != 'cancelled' "
+      'ORDER BY i.date DESC, i.id DESC',
+    );
+    return rows.map(SaleRow.fromMap).toList();
+  }
+
+  Future<SalesPageData> salesPage() async => SalesPageData(
+        sales: await sales(),
+        customers: await customers(),
+        products: await stock(),
+      );
+
+  Future<CustomerCardData> customerCard(int customerId) async {
+    final c = await _db.query('SELECT * FROM customers WHERE id = ?', [customerId]);
+    if (c.isEmpty) throw const OperationException('العميل غير موجود');
+    final s = await _db.query(
+      "$_salesSelect WHERE i.customer_id = ? AND COALESCE(i.status, '') != 'cancelled' "
+      'ORDER BY i.date DESC, i.id DESC',
+      [customerId],
+    );
+    final p = await _db.query(
+      "SELECT id, COALESCE(date, created_at) AS date, amount, notes FROM payments "
+      "WHERE customer_id = ? AND COALESCE(type, 'collect') = 'collect' "
+      'ORDER BY date DESC, id DESC',
+      [customerId],
+    );
+    return CustomerCardData(
+      customer: CustomerRow.fromMap(c.first),
+      sales: s.map(SaleRow.fromMap).toList(),
+      collections: p.map(CollectionRow.fromMap).toList(),
+    );
+  }
+
+  /// Company stock per product (all of it sits in the main warehouse).
+  Future<List<StockRow>> stock() async {
+    final rows = await _db.query('''
+      SELECT p.id, p.name, p.unit, p.min_stock_alert,
+        COALESCE((SELECT SUM(hs.quantity) FROM hub_stock hs
+                  WHERE hs.product_id = p.id), 0) AS quantity,
+        COALESCE(pw.current_wac, 0) AS current_wac
+      FROM products p
+      LEFT JOIN product_wac pw ON pw.product_id = p.id
+      WHERE p.is_active = 1
+      ORDER BY p.name
+    ''');
+    return rows.map(StockRow.fromMap).toList();
+  }
+
+  Future<StockPageData> stockPage() async => StockPageData(await stock());
+
+  Future<List<ExpenseRow>> expenses() async {
+    final rows = await _db.query('SELECT * FROM expenses ORDER BY date DESC, id DESC');
+    return rows.map(ExpenseRow.fromMap).toList();
+  }
+
+  Future<List<LedgerRow>> ledger() async {
+    final rows = await _db.query(
+      'SELECT * FROM ($ledgerSql) ORDER BY date DESC, created_at DESC',
+    );
+    return rows.map(LedgerRow.fromMap).toList();
+  }
+
+  Future<double> cashBalance() => _db.getTreasuryBalance();
+
+  Future<List<CustodyRow>> openCustodies() async {
+    final list = await _treasury.getDriverCustodies(status: 'pending');
+    return [
+      for (final c in list)
+        CustodyRow(
+          id: c.id,
+          holder: c.driverName,
+          amount: c.amount,
+          date: c.date,
+          notes: c.notes ?? '',
+        ),
+    ];
+  }
+
+  Future<ExpensesPageData> expensesPage() async {
+    final fs = await _reporting.getFinancialStatement();
+    return ExpensesPageData(
+      expenses: await expenses(),
+      ledger: await ledger(),
+      custodies: await openCustodies(),
+      cashBalance: await cashBalance(),
+      revenue: fs.totalRevenue,
+      cogs: fs.totalCogs,
+      totalExpenses: fs.totalOperatingExpenses,
+    );
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  // Writes
+  // ════════════════════════════════════════════════════════════════
+
+  Future<int> addSupplier({
+    required String name,
+    String? phone,
+    double openingBalance = 0,
+    String? notes,
+  }) async {
+    if (name.trim().isEmpty) throw const OperationException('اكتب اسم المورد');
+    final id = await _db.insert('suppliers', {
+      'name': name.trim(),
+      'phone': phone,
+      'notes': notes,
+      'opening_balance': openingBalance,
+      'is_active': 1,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  /// One purchase line into the main warehouse. Raises stock and WAC; any
+  /// unpaid part is added to the supplier's balance.
+  Future<int> addPurchase({
+    required int supplierId,
+    required int productId,
+    required double quantity,
+    required double unitCost,
+    required double paid,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(quantity, 'الكمية');
+    _checkPositive(unitCost, 'السعر');
+    final total = quantity * unitCost;
+    if (paid < 0 || paid > total + 0.001) {
+      throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
+    }
+    final docNumber = _ref('PO');
+    late int id;
+    await _db.runInTransaction((txn) async {
+      id = await txn.insert('purchase_documents', {
+        'document_number': docNumber,
+        'supplier_id': supplierId,
+        'hub_id': AppConfig.mainWarehouseId,
+        'purchase_date': date,
+        'status': 'posted',
+        'total_amount': total,
+        'transport_cost': 0,
+        'paid_amount': paid,
+        'notes': notes,
+        'created_at': _now(),
+      });
+      await txn.insert('purchase_lines', {
+        'purchase_id': id,
+        'product_id': productId,
+        'quantity': quantity,
+        'unit_cost': unitCost,
+        'transport_cost_allocated': 0,
+        'effective_unit_cost': unitCost,
+        'wac_before': 0,
+        'wac_after': 0,
+      });
+    });
+    await _inventory.postPurchase(
+      purchaseId: id,
+      docNumber: docNumber,
+      hubId: AppConfig.mainWarehouseId,
+      purchaseDate: date,
+      lines: [
+        PurchaseLineInput(
+          productId: productId,
+          quantity: quantity,
+          unitCost: unitCost,
+          transportCostAllocated: 0,
+          effectiveUnitCost: unitCost,
+        ),
+      ],
+      postedBy: null,
+    );
+    _changed();
+    return id;
+  }
+
+  Future<int> paySupplier({
+    required int supplierId,
+    required double amount,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(amount, 'المبلغ');
+    final id = await _db.insert('supplier_payments', {
+      'payment_ref': _ref('SPY'),
+      'supplier_id': supplierId,
+      'amount': amount,
+      'payment_date': date,
+      'method': 'cash',
+      'notes': notes,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  Future<int> addCustomer({
+    required String name,
+    String? phone,
+    String? address,
+    double openingDebt = 0,
+  }) async {
+    if (name.trim().isEmpty) throw const OperationException('اكتب اسم العميل');
+    final id = await _db.insert('customers', {
+      'name': name.trim(),
+      'phone': phone,
+      'address': address,
+      'opening_tomato_debt': openingDebt,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  /// A sale from the main warehouse to a customer picked on the Sales page.
+  /// Lowers stock (cost frozen at WAC), adds the unpaid part to the customer's
+  /// credit and puts the paid part in the treasury.
+  Future<int> addSale({
+    required int customerId,
+    required int productId,
+    required double quantity,
+    required double unitPrice,
+    required double paid,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(quantity, 'الكمية');
+    _checkPositive(unitPrice, 'السعر');
+    final amount = quantity * unitPrice;
+    if (paid < 0 || paid > amount + 0.001) {
+      throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
+    }
+    final available = await _db.getHubStock(AppConfig.mainWarehouseId, productId);
+    if (available + 0.0001 < quantity) {
+      throw OperationException('الكمية غير متوفرة في المخزن. المتاح: $available');
+    }
+    final cust = await _db.query('SELECT name FROM customers WHERE id = ?', [customerId]);
+    if (cust.isEmpty) throw const OperationException('اختر العميل');
+    final prod = await _db.query('SELECT name FROM products WHERE id = ?', [productId]);
+
+    final remaining = amount - paid;
+    final number = _ref('INV');
+    final id = await _db.insert('invoices', {
+      'invoice_number': number,
+      'customer_id': customerId,
+      'customer_name': cust.first['name'],
+      'date': date,
+      'transaction_type': prod.isEmpty ? 'بيع' : prod.first['name'],
+      'quantity': quantity,
+      'unit_price': unitPrice,
+      'previous_balance': 0,
+      'current_balance': 0,
+      'amount': amount,
+      'paid_amount': paid,
+      'remaining_amount': remaining,
+      'status': remaining <= 0.0001 ? 'paid' : (paid > 0 ? 'partial' : 'unpaid'),
+      'notes': notes,
+      'product_id': productId,
+      'hub_id': AppConfig.mainWarehouseId,
+      'created_at': _now(),
+    });
+    try {
+      await _inventory.postSale(
+        invoiceId: id,
+        hubId: AppConfig.mainWarehouseId,
+        productId: productId,
+        quantity: quantity,
+        salePrice: unitPrice,
+        saleDate: date,
+        postedBy: null,
+      );
+    } catch (_) {
+      await _db.delete('invoices', 'id = ?', [id]);
+      rethrow;
+    }
+    await _db.query(
+      'UPDATE customers SET tomato_amount = COALESCE(tomato_amount, 0) + ?, '
+      'paid_amount = COALESCE(paid_amount, 0) + ? WHERE id = ?',
+      [amount, paid, customerId],
+    );
+    if (paid > 0) {
+      await _treasury.recordTransaction(
+        type: 'collection',
+        amount: paid,
+        date: date,
+        relatedId: id,
+        relatedType: 'invoice',
+        notes: 'نقدي مع فاتورة بيع $number',
+      );
+    }
+    _changed();
+    return id;
+  }
+
+  /// Customer pays part of the credit: reduces the balance and settles the
+  /// oldest unpaid sales first.
+  Future<int> collectFromCustomer({
+    required int customerId,
+    required double amount,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(amount, 'المبلغ');
+    late int id;
+    await _db.runInTransaction((txn) async {
+      id = await txn.insert('payments', {
+        'payment_number': _ref('PAY'),
+        'customer_id': customerId,
+        'amount': amount,
+        'method': 'cash',
+        'notes': notes,
+        'type': 'collect',
+        'date': date,
+        'created_at': _now(),
+      });
+      await txn.rawUpdate(
+        'UPDATE customers SET paid_amount = COALESCE(paid_amount, 0) + ? WHERE id = ?',
+        [amount, customerId],
+      );
+      var left = amount;
+      final open = await txn.query(
+        'invoices',
+        where: "customer_id = ? AND remaining_amount > 0 AND COALESCE(status, '') != 'cancelled'",
+        whereArgs: [customerId],
+        orderBy: 'date ASC, id ASC',
+      );
+      for (final inv in open) {
+        if (left <= 0) break;
+        final rem = (inv['remaining_amount'] as num).toDouble();
+        final paidNow = left >= rem ? rem : left;
+        left -= paidNow;
+        final newRem = rem - paidNow;
+        await txn.update(
+          'invoices',
+          {
+            'paid_amount': ((inv['paid_amount'] as num?)?.toDouble() ?? 0) + paidNow,
+            'remaining_amount': newRem,
+            'status': newRem <= 0.0001 ? 'paid' : 'partial',
+          },
+          where: 'id = ?',
+          whereArgs: [inv['id']],
+        );
+      }
+    });
+    _changed();
+    return id;
+  }
+
+  Future<int> addProduct({
+    required String name,
+    required String unit,
+    double minAlert = 0,
+  }) async {
+    if (name.trim().isEmpty) throw const OperationException('اكتب اسم الصنف');
+    final now = _now();
+    final id = await _db.insert('products', {
+      'name': name.trim(),
+      'unit': unit.trim().isEmpty ? 'كرتون' : unit.trim(),
+      'min_stock_alert': minAlert,
+      'is_active': 1,
+      'created_at': now,
+    });
+    await _db.insert('product_wac', {
+      'product_id': id,
+      'current_wac': 0,
+      'total_quantity': 0,
+      'total_value': 0,
+      'updated_at': now,
+    });
+    _changed();
+    return id;
+  }
+
+  Future<int> addExpense({
+    required double amount,
+    required String category,
+    required String description,
+    required String date,
+  }) async {
+    _checkDate(date);
+    _checkPositive(amount, 'المبلغ');
+    final id = await _db.insert('expenses', {
+      'amount': amount,
+      'category': category,
+      'description': description.trim().isEmpty ? category : description.trim(),
+      'date': date,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  /// Deposit (positive) or withdrawal (negative) done on the treasury page.
+  Future<int> addTreasuryEntry({
+    required bool deposit,
+    required double amount,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(amount, 'المبلغ');
+    final id = await _treasury.recordTransaction(
+      type: deposit ? 'capital_deposit' : 'withdrawal',
+      amount: deposit ? amount : -amount,
+      date: date,
+      notes: notes,
+    );
+    _changed();
+    return id;
+  }
+
+  /// Custody stays inside the treasury: cash leaves the box until settled.
+  Future<int> giveCustody({
+    required String holder,
+    required double amount,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(amount, 'المبلغ');
+    if (holder.trim().isEmpty) throw const OperationException('اكتب اسم المستلم');
+    final id = await _treasury.giveDriverAdvance(
+      driverId: AppConfig.custodyHolderUserId,
+      driverName: holder.trim(),
+      amount: amount,
+      date: date,
+      notes: notes,
+    );
+    _changed();
+    return id;
+  }
+
+  /// [returned] is the cash handed back; the rest is treated as spent and
+  /// recorded as an expense so the treasury and profit stay true.
+  Future<void> settleCustody({
+    required int custodyId,
+    required double returned,
+    required String date,
+  }) async {
+    _checkDate(date);
+    final rows = await _db.query('SELECT * FROM driver_custodies WHERE id = ?', [custodyId]);
+    if (rows.isEmpty) throw const OperationException('العهدة غير موجودة');
+    final c = rows.first;
+    final total = (c['amount'] as num).toDouble();
+    if (returned < 0 || returned > total + 0.001) {
+      throw const OperationException('المبلغ المرتجع لا يمكن أن يزيد عن العهدة');
+    }
+    final holder = c['driver_name'] as String;
+    await _treasury.settleDriverCustody(
+      custodyId: custodyId,
+      settledAmount: total,
+      date: date,
+      notes: holder,
+    );
+    final spent = total - returned;
+    if (spent > 0) {
+      await _db.insert('expenses', {
+        'amount': spent,
+        'category': 'عهدة',
+        'description': 'مصروف من عهدة $holder',
+        'date': date,
+        'created_at': _now(),
+      });
+    }
+    _changed();
+  }
+}

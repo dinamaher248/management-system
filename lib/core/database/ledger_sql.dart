@@ -1,0 +1,53 @@
+/// The treasury ledger: every money operation in the system, from every page.
+///
+/// Columns: kind, doc_id, date, ref, party, total, cash, created_at.
+/// `cash` is the effect on the cash box (in > 0, out < 0, credit = 0).
+///
+/// Sources:
+///   purchase          purchase_documents (cash = paid with the purchase)
+///   supplier_payment  supplier_payments
+///   sale              invoices (cash = the treasury row written at sale time,
+///                     so later collections are not counted twice)
+///   collection        payments of type 'collect'
+///   expense           expenses
+///   treasury's own    deposits, withdrawals and custody
+const String ledgerSql = '''
+SELECT 'purchase' AS kind, pd.id AS doc_id, pd.purchase_date AS date,
+       pd.document_number AS ref, COALESCE(s.name, '') AS party,
+       pd.total_amount AS total, -pd.paid_amount AS cash, pd.created_at AS created_at
+FROM purchase_documents pd
+LEFT JOIN suppliers s ON s.id = pd.supplier_id
+UNION ALL
+SELECT 'supplier_payment', sp.id, sp.payment_date, sp.payment_ref,
+       COALESCE(s.name, ''), sp.amount, -sp.amount, sp.created_at
+FROM supplier_payments sp
+LEFT JOIN suppliers s ON s.id = sp.supplier_id
+UNION ALL
+SELECT 'sale', i.id, substr(i.date, 1, 10), i.invoice_number,
+       COALESCE(i.customer_name, ''), i.amount,
+       COALESCE((SELECT SUM(t.amount) FROM treasury_transactions t
+                 WHERE t.related_type = 'invoice' AND t.related_id = i.id), 0),
+       i.created_at
+FROM invoices i
+WHERE COALESCE(i.status, '') != 'cancelled'
+UNION ALL
+SELECT 'collection', p.id, substr(COALESCE(p.date, p.created_at), 1, 10),
+       p.payment_number, COALESCE(c.name, ''), p.amount, p.amount, p.created_at
+FROM payments p
+LEFT JOIN customers c ON c.id = p.customer_id
+WHERE COALESCE(p.type, 'collect') = 'collect'
+UNION ALL
+SELECT 'expense', e.id, substr(e.date, 1, 10), COALESCE(e.category, ''),
+       e.description, e.amount, -e.amount, e.created_at
+FROM expenses e
+UNION ALL
+SELECT t.transaction_type, t.id, t.date, t.transaction_ref,
+       COALESCE(t.notes, ''), ABS(t.amount), t.amount, t.created_at
+FROM treasury_transactions t
+WHERE t.transaction_type IN
+      ('capital_deposit', 'withdrawal', 'driver_advance', 'driver_settlement')
+''';
+
+/// Cash in the treasury = sum of every ledger line's cash effect.
+const String cashBalanceSql =
+    'SELECT COALESCE(SUM(cash), 0) AS balance FROM ($ledgerSql)';

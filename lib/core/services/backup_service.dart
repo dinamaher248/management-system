@@ -16,16 +16,24 @@ class BackupService {
   // اسم ثابت للنسخة اليومية — بيستبدل نفسه دايماً على Drive
   static const String dailyBackupFileName = 'erp_daily_backup.db';
 
-  // ── إنشاء نسخة احتياطية محلية (باسم فريد لكل نسخة) ────────────
+  /// Database schema version written into every backup's file name.
+  static const int schemaVersion = 18;
+
+  /// Versioned backup file name, e.g. `alruya_backup_v0007_s18_20261128_1615.db`
+  /// (v = running backup number, s = database schema version).
+  static String versionedFileName(int version, DateTime at) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return 'alruya_backup_v${version.toString().padLeft(4, '0')}_s${schemaVersion}_'
+        '${at.year}${two(at.month)}${two(at.day)}_${two(at.hour)}${two(at.minute)}.db';
+  }
+
+  // ── إنشاء نسخة احتياطية محلية مرقّمة (رقم إصدار جديد لكل نسخة) ──
   Future<String> createBackup() async {
     final appDir = await getApplicationDocumentsDirectory();
     final dbPath = p.join(appDir.path, _dbService.dbName);
-    final now = DateTime.now();
-    final filename =
-        'backup_${now.year}_${now.month.toString().padLeft(2, '0')}_'
-        '${now.day.toString().padLeft(2, '0')}_'
-        '${now.hour.toString().padLeft(2, '0')}_'
-        '${now.minute.toString().padLeft(2, '0')}.db';
+    final countRows = await _dbService.query('SELECT COUNT(*) AS n FROM backups');
+    final version = ((countRows.first['n'] as num?)?.toInt() ?? 0) + 1;
+    final filename = versionedFileName(version, DateTime.now());
     final backupPath = p.join(appDir.path, filename);
     final src = File(dbPath);
     final dst = File(backupPath);
@@ -84,7 +92,8 @@ class BackupService {
     return rows;
   }
 
-  // ── إنشاء نسخة جديدة ورفعها على Drive (نسخة منفصلة كل مرة) ────
+  // ── المزامنة: نسخة مرقّمة جديدة + رفعها على Drive ─────────────
+  // This is the app's sync: a versioned backup file uploaded to Drive.
   Future<({String localPath, String driveId})> createAndUploadToDrive() async {
     final localPath = await createBackup();
 

@@ -73,7 +73,7 @@ import '../services/google_drive_service.dart';
 import '../services/inventory_service.dart';
 import '../services/pdf_service.dart';
 import '../services/reporting_service.dart';
-import '../services/sync_service.dart';
+import '../services/operations_service.dart';
 import '../services/treasury_service.dart';
 import '../services/wac_service.dart';
 
@@ -174,8 +174,13 @@ Future<void> init() async {
   sl.registerLazySingleton<ReportingService>(
     () => ReportingService(sl<DatabaseService>()),
   );
-  sl.registerLazySingleton<SyncService>(
-    () => SyncService(sl<DatabaseService>(), sl<InventoryService>()),
+  sl.registerLazySingleton<OperationsService>(
+    () => OperationsService(
+      sl<DatabaseService>(),
+      sl<InventoryService>(),
+      sl<TreasuryService>(),
+      sl<ReportingService>(),
+    ),
   );
 
   // ── ERP v17 Products ───────────────────────────────────────────────

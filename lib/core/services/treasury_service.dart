@@ -72,10 +72,6 @@ class TreasuryEntry {
         return 'إيداع رأس مال';
       case 'withdrawal':
         return 'مسحوبات';
-      case 'sale_return_refund':
-        return 'استرداد مرتجع مبيعات';
-      case 'purchase_return_refund':
-        return 'تحصيل مرتجع مشتريات';
       default:
         return transactionType;
     }

@@ -32,20 +32,4 @@ class MovementsLocalDataSource {
       ORDER BY im.posted_date DESC
     ''', [productId]);
   }
-
-  Future<List<Map<String, Object?>>> fetchPendingSyncOutbox() async {
-    return db.query(
-      "SELECT * FROM sync_outbox WHERE status = 'pending' ORDER BY created_at ASC",
-    );
-  }
-
-  Future<void> markOutboxExported(int id) async {
-    await db.update(
-      'sync_outbox',
-      {'status': 'exported', 'exported_at': DateTime.now().toIso8601String()},
-      'id = ?',
-      [id],
-    );
-  }
 }
-

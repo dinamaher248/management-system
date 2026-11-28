@@ -823,8 +823,8 @@ class _BackupCardState extends State<BackupCard> {
                           : const Icon(Icons.cloud_upload_rounded, size: 18),
                       label: Text(
                         _uploadingToDrive
-                            ? 'جاري الرفع على Drive...'
-                            : 'إنشاء نسخة منفصلة ورفعها على Drive',
+                            ? 'جاري المزامنة...'
+                            : 'مزامنة: نسخة مرقّمة جديدة + رفعها على Drive',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       style: ElevatedButton.styleFrom(

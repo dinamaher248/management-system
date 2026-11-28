@@ -5,6 +5,9 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../config/app_config.dart';
+import 'ledger_sql.dart';
+
 class DatabaseService {
   late DatabaseFactory _dbFactory;
   late Database _db;
@@ -24,7 +27,7 @@ class DatabaseService {
         path ?? inMemoryDatabasePath,
         options: OpenDatabaseOptions(
           singleInstance: false,
-          version: 17,
+          version: 18,
           onCreate: (db, version) async {
             await db.execute('PRAGMA foreign_keys = ON');
             await _createSchema(db);
@@ -45,7 +48,7 @@ class DatabaseService {
     _db = await _dbFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 17,
+        version: 18,
         onCreate: (db, version) async {
           await db.execute('PRAGMA foreign_keys = ON');
           await _createSchema(db);
@@ -281,6 +284,10 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           // ── v17: ERP expansion ──────────────────────────────────────────
           if (oldVersion < 17) {
             await _migrateToV17(db);
+          }
+          // ── v18: five-page simplification ───────────────────────────────
+          if (oldVersion < 18) {
+            await _migrateToV18(db);
           }
         },
 
@@ -1100,33 +1107,6 @@ CREATE TABLE IF NOT EXISTS supplier_payments (
   FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
 )''');
 
-    // sync outbox (events queued for export to Node B)
-    await db.execute('''
-CREATE TABLE IF NOT EXISTS sync_outbox (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  event_id TEXT NOT NULL UNIQUE,
-  event_type TEXT NOT NULL,
-  payload TEXT NOT NULL,
-  node_id TEXT NOT NULL DEFAULT 'A',
-  status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL,
-  exported_at TEXT
-)''');
-
-    // sync inbox (imported events from Node B, idempotent)
-    await db.execute('''
-CREATE TABLE IF NOT EXISTS sync_inbox (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  event_id TEXT NOT NULL UNIQUE,
-  event_type TEXT NOT NULL,
-  payload TEXT NOT NULL,
-  source_node TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending',
-  error_message TEXT,
-  received_at TEXT NOT NULL,
-  processed_at TEXT
-)''');
-
     // ── Treasury Transactions (سجل حركة الخزينة العامة) ──────
     await db.execute('''
 CREATE TABLE IF NOT EXISTS treasury_transactions (
@@ -1161,53 +1141,6 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
   created_at TEXT NOT NULL,
   FOREIGN KEY(driver_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY(hub_id) REFERENCES hubs(id) ON DELETE SET NULL
-)''');
-
-    // ── Stock Reconciliations & Shortages (الجرد والعجز والتسويات) ──
-    await db.execute('''
-CREATE TABLE IF NOT EXISTS stock_reconciliations (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  reconciliation_ref TEXT NOT NULL UNIQUE,
-  hub_id INTEGER NOT NULL,
-  product_id INTEGER NOT NULL,
-  system_quantity REAL NOT NULL,
-  physical_quantity REAL NOT NULL,
-  difference_quantity REAL NOT NULL,
-  wac_at_reconciliation REAL NOT NULL,
-  value_impact REAL NOT NULL,
-  reason TEXT NOT NULL,
-  reconciliation_date TEXT NOT NULL,
-  notes TEXT,
-  created_by INTEGER,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY(hub_id) REFERENCES hubs(id),
-  FOREIGN KEY(product_id) REFERENCES products(id),
-  FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
-)''');
-
-    // ── Returns (مرتجع مبيعات ومرتجع مشتريات) ────────────────
-    await db.execute('''
-CREATE TABLE IF NOT EXISTS returns (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  return_ref TEXT NOT NULL UNIQUE,
-  return_type TEXT NOT NULL,
-  hub_id INTEGER NOT NULL,
-  product_id INTEGER NOT NULL,
-  quantity REAL NOT NULL,
-  unit_price REAL NOT NULL,
-  wac_at_return REAL NOT NULL,
-  total_amount REAL NOT NULL,
-  customer_id INTEGER,
-  supplier_id INTEGER,
-  related_invoice_id INTEGER,
-  related_purchase_id INTEGER,
-  return_date TEXT NOT NULL,
-  notes TEXT,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY(hub_id) REFERENCES hubs(id),
-  FOREIGN KEY(product_id) REFERENCES products(id),
-  FOREIGN KEY(customer_id) REFERENCES customers(id) ON DELETE SET NULL,
-  FOREIGN KEY(supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
 )''');
   }
 
@@ -1250,7 +1183,7 @@ CREATE TABLE IF NOT EXISTS returns (
     if ((txCount.first['c'] as int? ?? 0) == 0) {
       await db.rawInsert(
         "INSERT OR IGNORE INTO treasury_transactions (transaction_ref, transaction_type, amount, date, notes, created_at) VALUES ('TRZ_INIT_001', 'capital_deposit', 0.0, ?, 'افتتاح الخزينة الرئيسية', ?)",
-        [now.substring(0, 10), now],
+        [AppConfig.openingDateIso, now],
       );
     }
 
@@ -1338,6 +1271,40 @@ CREATE TABLE IF NOT EXISTS returns (
 
     // 4. Seed default data
     await _seedDefaultErpData(db);
+  }
+
+  /// v18: five-page simplification. The data is not real, so no copy is kept.
+  ///  - returns, reconciliations and the node A/B sync queue are removed
+  ///  - every stock line moves to the main warehouse
+  ///  - treasury rows that duplicated an operation are removed; the treasury
+  ///    page now reads every operation from its source (see [ledgerSql])
+  Future<void> _migrateToV18(Database db) async {
+    for (final t in ['returns', 'stock_reconciliations', 'sync_outbox', 'sync_inbox']) {
+      await db.execute('DROP TABLE IF EXISTS $t');
+    }
+    await moveAllStockToMainWarehouse(db);
+    await db.execute(
+      "DELETE FROM treasury_transactions WHERE transaction_type IN "
+      "('expense', 'supplier_payment', 'sale_return_refund', 'purchase_return_refund') "
+      "OR (transaction_type = 'collection' AND COALESCE(related_type, '') != 'invoice')",
+    );
+  }
+
+  /// Puts each product's total stock in the main warehouse (hub 1).
+  Future<void> moveAllStockToMainWarehouse(DatabaseExecutor db) async {
+    final now = DateTime.now().toIso8601String();
+    final totals = await db.rawQuery(
+      'SELECT product_id, SUM(quantity) AS q FROM hub_stock GROUP BY product_id',
+    );
+    await db.execute('DELETE FROM hub_stock');
+    for (final r in totals) {
+      await db.insert('hub_stock', {
+        'hub_id': AppConfig.mainWarehouseId,
+        'product_id': r['product_id'],
+        'quantity': (r['q'] as num?)?.toDouble() ?? 0.0,
+        'updated_at': now,
+      });
+    }
   }
 
   /// Called on every DB open — ensures v17 tables exist (safe for all versions).
@@ -1430,20 +1397,10 @@ CREATE TABLE IF NOT EXISTS returns (
     return _db.rawQuery('SELECT * FROM products $where ORDER BY name');
   }
 
-  /// Check if an event_id already exists in sync_inbox (idempotency).
-  Future<bool> syncEventAlreadyProcessed(String eventId) async {
-    final rows = await _db.rawQuery(
-      "SELECT id FROM sync_inbox WHERE event_id = ? AND status = 'processed'",
-      [eventId],
-    );
-    return rows.isNotEmpty;
-  }
-
-  /// Get current balance of Treasury / Cashbox.
+  /// Cash in the treasury: every money operation from every page
+  /// (see [ledgerSql]).
   Future<double> getTreasuryBalance() async {
-    final rows = await _db.rawQuery(
-      'SELECT COALESCE(SUM(amount), 0) AS balance FROM treasury_transactions',
-    );
+    final rows = await _db.rawQuery(cashBalanceSql);
     return (rows.first['balance'] as num?)?.toDouble() ?? 0.0;
   }
 

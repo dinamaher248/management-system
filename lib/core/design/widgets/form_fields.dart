@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../app_tokens.dart';
 import '../fmt.dart';
@@ -82,6 +81,8 @@ class AppDropdownField<T> extends StatelessWidget {
 /// Each entry in [fields] counts as one field (a Row of two inputs counts as
 /// one; keep it to six entries).
 class AppFormScreen extends StatelessWidget {
+  // Not const: the 6-field assert reads fields.length.
+  // ignore: prefer_const_constructors_in_immutables
   AppFormScreen({
     super.key,
     required this.title,

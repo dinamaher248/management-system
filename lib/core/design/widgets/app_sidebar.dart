@@ -31,12 +31,17 @@ class AppSidebar extends StatelessWidget {
     required this.selected,
     required this.onSelect,
     required this.onOpenSettings,
+    this.onHome,
     this.companyName = 'شركة الرؤية',
   });
 
   final AppPage? selected;
   final ValueChanged<AppPage> onSelect;
   final VoidCallback onOpenSettings;
+
+  /// Tapping the company name opens the dashboard (home), which is not one of
+  /// the five pages. It is highlighted while [selected] is null.
+  final VoidCallback? onHome;
   final String companyName;
 
   @override
@@ -49,10 +54,23 @@ class AppSidebar extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.all(AppTokens.s3),
-              child: Text(
-                companyName,
-                style: AppType.title.copyWith(color: Colors.white),
+              padding: const EdgeInsets.all(AppTokens.s1),
+              child: Material(
+                color: onHome != null && selected == null
+                    ? Colors.white.withValues(alpha: 0.18)
+                    : Colors.transparent,
+                borderRadius: AppTokens.borderRadius,
+                child: InkWell(
+                  borderRadius: AppTokens.borderRadius,
+                  onTap: onHome,
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.s2),
+                    child: Text(
+                      companyName,
+                      style: AppType.title.copyWith(color: Colors.white),
+                    ),
+                  ),
+                ),
               ),
             ),
             for (final page in AppPage.values)

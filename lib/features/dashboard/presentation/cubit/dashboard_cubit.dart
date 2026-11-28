@@ -1,7 +1,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-import '../../../../../core/database/database_service.dart';
-import '../../../../../core/di/injection.dart' as di;
+import '../../../../core/database/database_service.dart';
+import '../../../../core/di/injection.dart' as di;
 import 'dashboard_state.dart';
 
 class DashboardCubit extends Cubit<DashboardState> {
@@ -45,7 +45,13 @@ class DashboardCubit extends Cubit<DashboardState> {
         "SELECT COALESCE(SUM(opening_balance), 0) as s FROM suppliers WHERE is_active = 1",
       );
       final suppOpeningTotal = (suppOpeningRows.first['s'] as num?)?.toDouble() ?? 0.0;
-      final supplierDebts = (totalPurchasesAmount - suppPaymentsTotal + suppOpeningTotal);
+      final paidWithPurchaseRows = await _db.query(
+        "SELECT COALESCE(SUM(paid_amount), 0) as s FROM purchase_documents",
+      );
+      final paidWithPurchase = (paidWithPurchaseRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      // Negative = suppliers owe us overall.
+      final supplierDebts =
+          totalPurchasesAmount - paidWithPurchase - suppPaymentsTotal + suppOpeningTotal;
 
       // 6. Stock Value (Hub stock * Company WAC)
       final stockValRows = await _db.query('''
@@ -99,7 +105,14 @@ class DashboardCubit extends Cubit<DashboardState> {
         "SELECT COALESCE(SUM(amount), 0) as s FROM treasury_transactions WHERE date = ? AND transaction_type = 'collection'",
         [todayStr],
       );
-      final todayCollected = (todayCollectedRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      final todayLaterCollectionsRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM payments "
+        "WHERE substr(COALESCE(date, created_at), 1, 10) = ? AND COALESCE(type, 'collect') = 'collect'",
+        [todayStr],
+      );
+      // Cash taken with today's sales + later collections from customers.
+      final todayCollected = ((todayCollectedRows.first['s'] as num?)?.toDouble() ?? 0.0) +
+          ((todayLaterCollectionsRows.first['s'] as num?)?.toDouble() ?? 0.0);
 
       final todayExpensesRows = await _db.query(
         "SELECT COALESCE(SUM(amount), 0) as s FROM expenses WHERE date = ?",

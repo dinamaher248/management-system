@@ -20,4 +20,5 @@ jobs:
       - name: Analyze
         run: flutter analyze
       - name: Test
+        if: always()
         run: flutter test
