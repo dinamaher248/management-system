@@ -87,6 +87,17 @@ flutter:
     - assets/fonts/
     - assets/fonts/Amiri-Regular.ttf
     - assets/fonts/Amiri-Bold.ttf
+
+  fonts:
+    - family: Cairo
+      fonts:
+        - asset: assets/fonts/cairo/Cairo.ttf
+        - asset: assets/fonts/cairo/Cairo.ttf
+          weight: 500
+        - asset: assets/fonts/cairo/Cairo.ttf
+          weight: 600
+        - asset: assets/fonts/cairo/Cairo.ttf
+          weight: 700
     
     
   #   - images/a_dot_ham.jpeg

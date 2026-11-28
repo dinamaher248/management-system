@@ -1,48 +1,55 @@
 import 'package:flutter/material.dart';
 
+import '../design/app_tokens.dart';
+
+/// LEGACY color names used by the old screens.
+///
+/// Values now point at the new design system so the old screens are
+/// re-colored automatically. New code must use [AppTokens]. This file is
+/// deleted in the final cleanup step, together with the old screens.
 class AppColors {
   AppColors._();
 
-  // ── Primary Blues ──────────────────────────────────────────
-  static const primary = Color(0xFF1565C0);
-  static const primaryDark = Color(0xFF0D47A1);
-  static const primaryDeep = Color(0xFF1A3A5C);
-  static const accent = Color(0xFF2979FF);
-  static const darkBlue = Color(0xff0D47A1);
-  static const darkBlueLight = Color(0xff1976D2);
-  static const lightBlue = Color(0xff42A5F5);
-  static const blue = Colors.blue;
+  // ── Primary (was blue, now dark green) ─────────────────────
+  static const primary = AppTokens.primary;
+  static const primaryDark = Color(0xFF124016);
+  static const primaryDeep = Color(0xFF0E3312);
+  static const accent = AppTokens.secondary;
+  static const darkBlue = AppTokens.primary;
+  static const darkBlueLight = Color(0xFF2E7D32);
+  static const lightBlue = Color(0xFF66BB6A);
+  static const blue = AppTokens.primary;
 
   // ── Semantic Colors ────────────────────────────────────────
-  static const success = Color(0xff2E7D32);
-  static const warning = Color(0xffF9A825);
-  static const danger = Color(0xffC62828);
-  static const orange = Color(0xFFE65100);
+  static const success = AppTokens.success;
+  static const warning = AppTokens.secondary;
+  static const danger = AppTokens.danger;
+  static const orange = AppTokens.secondary;
   static const purple = Color(0xff6A1B9A);
 
   // ── Backgrounds & Surfaces ─────────────────────────────────
-  static const background = Color(0xffF4F7FC);
-  static const backgroundAlt = Color(0xffF4F6FB);
+  static const background = AppTokens.background;
+  static const backgroundAlt = AppTokens.background;
   static const surface = Colors.white;
   static const card = Colors.white;
-  static const inputFill = Color(0xffF8FAFD);
-  static const inputFillAlt = Color(0xffF4F6FB);
+  static const inputFill = Colors.white;
+  static const inputFillAlt = AppTokens.background;
 
   // ── Text Colors ────────────────────────────────────────────
-  static const textPrimary = Color(0xFF0D1F35);
-  static const textSecondary = Color(0xFF6B7A8D);
-  static const textDark = Color(0xff1A1F36);
-  static const textMuted = Color(0xff94A3B8);
-  static const textSlate = Color(0xff64748B);
+  static const textPrimary = AppTokens.text;
+  static const textSecondary = AppTokens.textSecondary;
+  static const textDark = AppTokens.text;
+  static const textMuted = Color(0xff9E9E9E);
+  static const textSlate = AppTokens.textSecondary;
 
   // ── Borders & Dividers ─────────────────────────────────────
-  static const divider = Color(0xFFE8EDF4);
-  static const border = Color(0xffE2E8F0);
+  static const divider = AppTokens.border;
+  static const border = AppTokens.border;
 
   // ── Sidebar Navigation ─────────────────────────────────────
-  static const sidebarStart = Color(0xff0D47A1);
-  static const sidebarEnd = Color(0xff1565C0);
-  static const sidebarItem = Color(0xFF152A5A);
+  static const sidebarStart = AppTokens.primary;
+  static const sidebarEnd = Color(0xFF2E7D32);
+  static const sidebarItem = Color(0xFF124016);
 
   // ── Green Accent ───────────────────────────────────────────
   static const greenAccent = Colors.greenAccent;
