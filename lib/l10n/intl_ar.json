@@ -1,0 +1,49 @@
+{
+  "login_title": "تسجيل الدخول",
+  "username": "اسم المستخدم",
+  "password": "كلمة المرور",
+  "login_button": "دخول",
+  "dashboard_title": "لوحة التحكم",
+  "inventory_title": "المخزون",
+  "transactions_title": "المعاملات",
+  "invoices_title": "الفواتير",
+  "payments_title": "المدفوعات",
+  "customers_title": "العملاء",
+  "settings_title": "الإعدادات",
+  "total_customers": "إجمالي العملاء",
+  "total_crates_sold": "إجمالي الصناديق المباعة",
+  "total_sales_amount": "إجمالي المبيعات",
+  "total_payments": "إجمالي المدفوعات",
+  "total_outstanding": "إجمالي المستحق",
+  "recent_transactions": "أحدث المعاملات",
+  "create_payment": "إضافة دفعة",
+  "payments_title_short": "المدفوعات",
+  "customers_empty": "لا يوجد عملاء بعد",
+  "settings_theme": "المظهر",
+  "settings_language": "اللغة",
+  "customer_name": "اسم العميل",
+  "quantity": "الكمية",
+  "generate_invoice": "إنشاء فاتورة",
+  "create_transaction": "إضافة معاملة",
+  "transaction_type": "نوع المعاملة",
+  "total_crates": "إجمالي الصناديق",
+  "warehouse_crates": "صناديق المستودع",
+  "customer_crates": "صناديق العملاء",
+  "delivery": "تسليم",
+  "return": "إرجاع"
+  ,"edit_payment": "تعديل الدفع"
+  ,"amount": "المبلغ"
+  ,"notes": "ملاحظات"
+  ,"cancel": "إلغاء"
+  ,"save": "حفظ"
+  ,"select_customer_required": "يرجى اختيار عميل"
+  ,"amount_required": "المبلغ مطلوب"
+  ,"amount_invalid": "المبلغ غير صالح"
+  ,"amount_positive": "يجب أن يكون المبلغ موجبا"
+  ,"search": "بحث"
+  ,"no_payments": "لا توجد دفعات بعد"
+  ,"add_payment": "إضافة دفعة"
+  ,"prev": "السابق"
+  ,"next": "التالي"
+  ,"page": "الصفحة"
+}

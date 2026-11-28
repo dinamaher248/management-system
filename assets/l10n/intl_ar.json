@@ -1,0 +1,19 @@
+{
+  "login_title": "تسجيل الدخول",
+  "username": "اسم المستخدم",
+  "password": "كلمة المرور",
+  "login_button": "دخول",
+  "invoices_title": "الفواتير",
+  "customer_name": "اسم العميل",
+  "quantity": "الكمية",
+  "generate_invoice": "إنشاء فاتورة"
+  ,"dashboard_title": "اللوحة"
+  ,"welcome": "أهلا وسهلا"
+  ,"logout": "تسجيل الخروج"
+  ,"total_customers": "إجمالي العملاء"
+  ,"total_crates_sold": "إجمالي الصناديق المباعة"
+  ,"total_sales_amount": "إجمالي المبيعات"
+  ,"total_payments": "إجمالي المدفوعات"
+  ,"total_outstanding": "إجمالي المستحقات"
+  ,"recent_transactions": "المعاملات الأخيرة"
+}

@@ -1,0 +1,170 @@
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+import '../../../../../core/database/database_service.dart';
+import '../../../../../core/di/injection.dart' as di;
+import 'dashboard_state.dart';
+
+class DashboardCubit extends Cubit<DashboardState> {
+  final DatabaseService _db = di.sl<DatabaseService>();
+
+  DashboardCubit() : super(DashboardLoading());
+
+  Future<void> load() async {
+    emit(DashboardLoading());
+    try {
+      final todayStr = DateTime.now().toIso8601String().substring(0, 10);
+
+      // 1. Total Sales
+      final salesRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE status != 'cancelled'",
+      );
+      final totalSalesAmount = (salesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 2. Total Purchases
+      final purchaseRows = await _db.query(
+        "SELECT COALESCE(SUM(total_amount), 0) as s FROM purchase_documents WHERE status = 'posted'",
+      );
+      final totalPurchasesAmount = (purchaseRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 3. Treasury Cash Balance
+      final treasuryBalance = await _db.getTreasuryBalance();
+
+      // 4. Customer Debts (Total Remaining Amount on Invoices)
+      final custDebtRows = await _db.query(
+        "SELECT COALESCE(SUM(remaining_amount), 0) as s FROM invoices WHERE status != 'cancelled'",
+      );
+      final customerDebts = (custDebtRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 5. Supplier Debts (Purchases - Supplier Payments + Opening Balances)
+      final suppPaymentRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM supplier_payments",
+      );
+      final suppPaymentsTotal = (suppPaymentRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      final suppOpeningRows = await _db.query(
+        "SELECT COALESCE(SUM(opening_balance), 0) as s FROM suppliers WHERE is_active = 1",
+      );
+      final suppOpeningTotal = (suppOpeningRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      final supplierDebts = (totalPurchasesAmount - suppPaymentsTotal + suppOpeningTotal);
+
+      // 6. Stock Value (Hub stock * Company WAC)
+      final stockValRows = await _db.query('''
+        SELECT COALESCE(SUM(hs.quantity * COALESCE(pw.current_wac, 0)), 0) as s
+        FROM hub_stock hs
+        LEFT JOIN product_wac pw ON hs.product_id = pw.product_id
+      ''');
+      final totalStockValue = (stockValRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 7. Products, Hubs, Vehicles Counts
+      final productCountRows = await _db.query(
+        "SELECT COUNT(*) as cnt FROM products WHERE is_active = 1",
+      );
+      final productsCount = (productCountRows.first['cnt'] as int?) ?? 0;
+
+      final warehouseCountRows = await _db.query(
+        "SELECT COUNT(*) as cnt FROM hubs WHERE hub_type = 'warehouse' AND is_active = 1",
+      );
+      final hubsCount = (warehouseCountRows.first['cnt'] as int?) ?? 0;
+
+      final vehicleCountRows = await _db.query(
+        "SELECT COUNT(*) as cnt FROM hubs WHERE hub_type = 'vehicle' AND is_active = 1",
+      );
+      final vehiclesCount = (vehicleCountRows.first['cnt'] as int?) ?? 0;
+
+      // 8. Total Customers & Suppliers
+      final custCountRows = await _db.query("SELECT COUNT(*) as cnt FROM customers");
+      final totalCustomers = (custCountRows.first['cnt'] as int?) ?? 0;
+
+      final suppCountRows = await _db.query("SELECT COUNT(*) as cnt FROM suppliers WHERE is_active = 1");
+      final totalSuppliers = (suppCountRows.first['cnt'] as int?) ?? 0;
+
+      // 9. Total Expenses
+      final expRows = await _db.query("SELECT COALESCE(SUM(amount), 0) as s FROM expenses");
+      final totalExpenses = (expRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 10. Today's Movements
+      final todaySalesRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE date = ? AND status != 'cancelled'",
+        [todayStr],
+      );
+      final todaySales = (todaySalesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      final todayPurchasesRows = await _db.query(
+        "SELECT COALESCE(SUM(total_amount), 0) as s FROM purchase_documents WHERE purchase_date = ? AND status = 'posted'",
+        [todayStr],
+      );
+      final todayPurchases = (todayPurchasesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      final todayCollectedRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM treasury_transactions WHERE date = ? AND transaction_type = 'collection'",
+        [todayStr],
+      );
+      final todayCollected = (todayCollectedRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      final todayExpensesRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM expenses WHERE date = ?",
+        [todayStr],
+      );
+      final todayExpenses = (todayExpensesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+
+      // 11. Recent Sales
+      final recentSalesRows = await _db.query('''
+        SELECT id, invoice_number, customer_name, amount, paid_amount, remaining_amount, status, date
+        FROM invoices
+        ORDER BY date DESC, id DESC
+        LIMIT 6
+      ''');
+      final recentSales = recentSalesRows.map((r) => Map<String, dynamic>.from(r)).toList();
+
+      // 12. Recent Purchases
+      final recentPurchasesRows = await _db.query('''
+        SELECT p.id, p.document_number, COALESCE(s.name, 'مورد غير محدد') as supplier_name,
+               p.total_amount, p.status, p.purchase_date
+        FROM purchase_documents p
+        LEFT JOIN suppliers s ON p.supplier_id = s.id
+        ORDER BY p.purchase_date DESC, p.id DESC
+        LIMIT 6
+      ''');
+      final recentPurchases = recentPurchasesRows.map((r) => Map<String, dynamic>.from(r)).toList();
+
+      // 13. Low Stock Alerts
+      final lowStockRows = await _db.query('''
+        SELECT p.id, p.name, p.unit, COALESCE(SUM(hs.quantity), 0) as total_qty,
+               COALESCE(p.min_stock_alert, 0) as min_alert
+        FROM products p
+        LEFT JOIN hub_stock hs ON p.id = hs.product_id
+        WHERE p.is_active = 1
+        GROUP BY p.id
+        HAVING total_qty <= min_alert AND min_alert > 0
+        LIMIT 8
+      ''');
+      final lowStockAlerts = lowStockRows.map((r) => Map<String, dynamic>.from(r)).toList();
+
+      emit(
+        DashboardLoaded(
+          totalSalesAmount: totalSalesAmount,
+          totalPurchasesAmount: totalPurchasesAmount,
+          treasuryBalance: treasuryBalance,
+          customerDebts: customerDebts,
+          supplierDebts: supplierDebts,
+          totalStockValue: totalStockValue,
+          productsCount: productsCount,
+          hubsCount: hubsCount,
+          vehiclesCount: vehiclesCount,
+          recentSales: recentSales,
+          recentPurchases: recentPurchases,
+          lowStockAlerts: lowStockAlerts,
+          totalCustomers: totalCustomers,
+          totalSuppliers: totalSuppliers,
+          totalExpenses: totalExpenses,
+          todaySales: todaySales,
+          todayPurchases: todayPurchases,
+          todayCollected: todayCollected,
+          todayExpenses: todayExpenses,
+        ),
+      );
+    } catch (e) {
+      emit(DashboardError(e.toString()));
+    }
+  }
+}

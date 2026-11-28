@@ -1,0 +1,49 @@
+{
+  "login_title": "Sign in",
+  "username": "Username",
+  "password": "Password",
+  "login_button": "Sign In",
+  "dashboard_title": "Dashboard",
+  "inventory_title": "Inventory",
+  "transactions_title": "Transactions",
+  "invoices_title": "Invoices",
+  "payments_title": "Payments",
+  "customers_title": "Customers",
+  "settings_title": "Settings",
+  "total_customers": "Total Customers",
+  "total_crates_sold": "Total Crates Sold",
+  "total_sales_amount": "Total Sales Amount",
+  "total_payments": "Total Payments",
+  "total_outstanding": "Total Outstanding",
+  "recent_transactions": "Recent Transactions",
+  "create_payment": "Create Payment",
+  "payments_title_short": "Payments",
+  "customers_empty": "No customers yet",
+  "settings_theme": "Theme",
+  "settings_language": "Language",
+  "customer_name": "Customer Name",
+  "quantity": "Quantity",
+  "generate_invoice": "Generate Invoice",
+  "create_transaction": "Create Transaction",
+  "transaction_type": "Transaction Type",
+  "total_crates": "Total Crates",
+  "warehouse_crates": "Warehouse Crates",
+  "customer_crates": "Customer Crates",
+  "delivery": "Delivery",
+  "return": "Return"
+  ,"edit_payment": "Edit Payment"
+  ,"amount": "Amount"
+  ,"notes": "Notes"
+  ,"cancel": "Cancel"
+  ,"save": "Save"
+  ,"select_customer_required": "Please select a customer"
+  ,"amount_required": "Amount is required"
+  ,"amount_invalid": "Invalid amount"
+  ,"amount_positive": "Amount must be positive"
+  ,"search": "Search"
+  ,"no_payments": "No payments yet"
+  ,"add_payment": "Add Payment"
+  ,"prev": "Prev"
+  ,"next": "Next"
+  ,"page": "Page"
+}

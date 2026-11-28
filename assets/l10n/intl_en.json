@@ -1,0 +1,19 @@
+{
+  "login_title": "Sign in",
+  "username": "Username",
+  "password": "Password",
+  "login_button": "Sign In",
+  "invoices_title": "Invoices",
+  "customer_name": "Customer Name",
+  "quantity": "Quantity",
+  "generate_invoice": "Generate Invoice"
+  ,"dashboard_title": "Dashboard"
+  ,"welcome": "Welcome"
+  ,"logout": "Logout"
+  ,"total_customers": "Total Customers"
+  ,"total_crates_sold": "Total Crates Sold"
+  ,"total_sales_amount": "Total Sales Amount"
+  ,"total_payments": "Total Payments"
+  ,"total_outstanding": "Total Outstanding"
+  ,"recent_transactions": "Recent Transactions"
+}
