@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../../../../core/design/design.dart';
 import '../../../../../core/di/injection.dart' as di;
+import '../../../../../core/presentation/account_field.dart';
 import '../../../../../core/presentation/form_helpers.dart';
 import '../../../../../core/services/operations_service.dart';
 
-/// إيداع أو سحب من الخزينة.
+/// إيداع أو سحب من حساب (الخزنة أو شخص أو محفظة). الرصيد الافتتاحي
+/// للخزنة إيداع بتاريخ يوم الافتتاح.
 class TreasuryEntryForm extends StatefulWidget {
   const TreasuryEntryForm({super.key});
 
@@ -15,6 +17,7 @@ class TreasuryEntryForm extends StatefulWidget {
 
 class _TreasuryEntryFormState extends State<TreasuryEntryForm> with FormSaver {
   bool _deposit = true;
+  int _accountId = 1;
   final _amount = TextEditingController();
   final _notes = TextEditingController();
 
@@ -37,6 +40,7 @@ class _TreasuryEntryFormState extends State<TreasuryEntryForm> with FormSaver {
           amount: numberOf(_amount),
           date: isoDate,
           notes: textOf(_notes),
+          accountId: _accountId,
         ),
       ),
       fields: [
@@ -47,6 +51,7 @@ class _TreasuryEntryFormState extends State<TreasuryEntryForm> with FormSaver {
           onChanged: (v) => setState(() => _deposit = v ?? true),
         ),
         AppTextField(label: 'المبلغ', controller: _amount, isNumber: true),
+        AccountField(label: 'الحساب', value: _accountId, onChanged: (v) => setState(() => _accountId = v)),
         AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
         AppTextField(label: 'البيان', controller: _notes),
       ],

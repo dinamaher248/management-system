@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/design/design.dart';
 import '../../../../core/di/injection.dart' as di;
+import '../../../../core/presentation/account_field.dart';
 import '../../../../core/presentation/form_helpers.dart';
 import '../../../../core/services/operations_models.dart';
 import '../../../../core/services/operations_service.dart';
@@ -20,6 +21,7 @@ class SaleForm extends StatefulWidget {
 class _SaleFormState extends State<SaleForm> with FormSaver {
   int? _customerId;
   int? _productId;
+  int _accountId = 1;
   final _qty = TextEditingController();
   final _price = TextEditingController();
   final _paid = TextEditingController();
@@ -50,6 +52,7 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
           paid: numberOf(_paid),
           date: isoDate,
           notes: textOf(_notes),
+          accountId: _accountId,
         ),
       ),
       fields: [
@@ -67,7 +70,7 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
           value: _productId,
           items: {
             for (final p in widget.products)
-              p.productId: '${p.name} (المتاح ${Fmt.qty(p.quantity)})',
+              p.productId: '${p.label} (المتاح ${Fmt.qty(p.quantity)})',
           },
           onChanged: (v) => setState(() => _productId = v),
         ),
@@ -92,10 +95,13 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
             ),
           ],
         ),
-        AppTextField(
-          label: 'المدفوع الآن (الإجمالي ${Fmt.money(_total)})',
-          controller: _paid,
-          isNumber: true,
+        FieldPair(
+          AppTextField(
+            label: 'المدفوع الآن (الإجمالي ${Fmt.money(_total)})',
+            controller: _paid,
+            isNumber: true,
+          ),
+          AccountField(value: _accountId, onChanged: (v) => setState(() => _accountId = v)),
         ),
         AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
         AppTextField(label: 'ملاحظات', controller: _notes),

@@ -9,6 +9,42 @@ class OptionItem {
   final String name;
 }
 
+/// Product name with its color and size, e.g. "تيشيرت - أحمر - XL".
+String productLabel(String name, [String color = '', String size = '']) =>
+    [name, color, size].where((x) => x.trim().isNotEmpty).join(' - ');
+
+/// A cash account: الخزنة، a person holding custody, or a wallet.
+class CashAccountRow {
+  const CashAccountRow({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.balance,
+  });
+
+  factory CashAccountRow.fromMap(Map<String, Object?> m) => CashAccountRow(
+        id: m['id'] as int,
+        name: _s(m['name']),
+        kind: _s(m['kind']),
+        balance: _d(m['balance']),
+      );
+
+  final int id;
+  final String name;
+
+  /// box | person | wallet
+  final String kind;
+  final double balance;
+
+  String get kindLabel => switch (kind) {
+        'box' => 'خزنة',
+        'wallet' => 'محفظة',
+        _ => 'عهدة شخص',
+      };
+
+  OptionItem get option => OptionItem(id, name);
+}
+
 // ── Purchases & suppliers ─────────────────────────────────────────
 
 class SupplierRow {
@@ -80,10 +116,12 @@ class PurchasesPageData {
     required this.purchases,
     required this.suppliers,
     required this.products,
+    this.accounts = const [],
   });
   final List<PurchaseRow> purchases;
   final List<SupplierRow> suppliers;
   final List<OptionItem> products;
+  final List<OptionItem> accounts;
 
   double get totalPurchases => purchases.fold(0, (s, p) => s + p.total);
 
@@ -94,6 +132,9 @@ class PurchasesPageData {
   /// What suppliers owe us (negative balances, shown positive).
   double get owedBySuppliers =>
       suppliers.fold(0, (s, x) => x.balance < 0 ? s - x.balance : s);
+
+  /// صافي مديونية الموردين: what we owe minus what they owe us.
+  double get netSupplierDebt => suppliers.fold(0, (s, x) => s + x.balance);
 }
 
 // ── Sales & customers ─────────────────────────────────────────────
@@ -177,15 +218,25 @@ class SalesPageData {
     required this.sales,
     required this.customers,
     required this.products,
+    this.accounts = const [],
   });
   final List<SaleRow> sales;
   final List<CustomerRow> customers;
   final List<StockRow> products;
+  final List<OptionItem> accounts;
 
   double get totalSales => sales.fold(0, (s, x) => s + x.amount);
   double get totalCollected => sales.fold(0, (s, x) => s + x.paid);
   double get totalCredit => sales.fold(0, (s, x) => s + x.remaining);
+
+  /// الفرق بين الآجل والتحصيل: everything customers still owe, including
+  /// their opening balances and after every collection.
+  double get creditVsCollected => customersCreditTotal(customers);
 }
+
+/// Sum of every customer's remaining credit (opening + sales − paid).
+double customersCreditTotal(List<CustomerRow> customers) =>
+    customers.fold(0, (s, c) => s + c.balance);
 
 class CollectionRow {
   const CollectionRow({
@@ -232,11 +283,15 @@ class StockRow {
     required this.quantity,
     required this.wac,
     required this.minAlert,
+    this.color = '',
+    this.size = '',
   });
 
   factory StockRow.fromMap(Map<String, Object?> m) => StockRow(
         productId: m['id'] as int,
         name: _s(m['name']),
+        color: _s(m['color']),
+        size: _s(m['size']),
         unit: _s(m['unit']),
         quantity: _d(m['quantity']),
         wac: _d(m['current_wac']),
@@ -245,11 +300,14 @@ class StockRow {
 
   final int productId;
   final String name;
+  final String color;
+  final String size;
   final String unit;
   final double quantity;
   final double wac;
   final double minAlert;
 
+  String get label => productLabel(name, color, size);
   double get value => quantity * wac;
   bool get isLow => minAlert > 0 && quantity <= minAlert;
 }
@@ -258,6 +316,7 @@ class StockPageData {
   const StockPageData(this.items);
   final List<StockRow> items;
   double get totalValue => items.fold(0, (s, x) => s + x.value);
+  double get totalQuantity => items.fold(0, (s, x) => s + x.quantity);
   int get lowCount => items.where((x) => x.isLow).length;
 }
 
@@ -298,6 +357,9 @@ class LedgerRow {
     required this.party,
     required this.total,
     required this.cash,
+    this.accountId = 1,
+    this.accountName = '',
+    this.createdAt = '',
   });
 
   factory LedgerRow.fromMap(Map<String, Object?> m) => LedgerRow(
@@ -307,6 +369,9 @@ class LedgerRow {
         party: _s(m['party']),
         total: _d(m['total']),
         cash: _d(m['cash']),
+        accountId: (m['account_id'] as int?) ?? 1,
+        accountName: _s(m['account_name']),
+        createdAt: _s(m['created_at']),
       );
 
   final String kind;
@@ -317,8 +382,13 @@ class LedgerRow {
   /// Full value of the operation.
   final double total;
 
-  /// Effect on the cash box: positive in, negative out, 0 for pure credit.
+  /// Effect on the cash account: positive in, negative out, 0 for credit.
   final double cash;
+
+  /// The cash account the money went through (الخزنة، شخص، محفظة).
+  final int accountId;
+  final String accountName;
+  final String createdAt;
 
   String get kindLabel => switch (kind) {
         'purchase' => 'شراء',
@@ -330,31 +400,100 @@ class LedgerRow {
         'withdrawal' => 'سحب',
         'driver_advance' => 'عهدة',
         'driver_settlement' => 'تسوية عهدة',
+        'transfer_out' => 'تحويل إلى',
+        'transfer_in' => 'تحويل من',
         _ => kind,
       };
 }
 
-class CustodyRow {
-  const CustodyRow({
-    required this.id,
-    required this.holder,
-    required this.amount,
+/// One line of the daily treasury sheet: a cash movement with the balance
+/// after it, or the closing line (تقفيل يوم) at the end of each day.
+class TreasuryLine {
+  const TreasuryLine({
     required this.date,
-    required this.notes,
+    required this.label,
+    required this.party,
+    required this.accountName,
+    required this.inAmount,
+    required this.outAmount,
+    required this.balance,
+    this.isClosing = false,
   });
 
-  final int id;
-  final String holder;
-  final double amount;
   final String date;
-  final String notes;
+  final String label;
+  final String party;
+  final String accountName;
+
+  /// وارد
+  final double inAmount;
+
+  /// منصرف
+  final double outAmount;
+
+  /// الرصيد after this line.
+  final double balance;
+  final bool isClosing;
+}
+
+/// Builds the daily treasury sheet from the ledger: only lines that moved
+/// cash, oldest first, with a running balance and a closing line per day.
+/// With [accountId] only that account's lines (and its balance) are shown.
+List<TreasuryLine> buildTreasuryLines(List<LedgerRow> ledger, {int? accountId}) {
+  final rows = ledger
+      .where((r) => r.cash.abs() > 0.0001)
+      .where((r) => accountId == null || r.accountId == accountId)
+      .where((r) => accountId != null || !r.kind.startsWith('transfer_'))
+      .toList()
+    ..sort((a, b) {
+      final d = a.date.compareTo(b.date);
+      return d != 0 ? d : a.createdAt.compareTo(b.createdAt);
+    });
+  final out = <TreasuryLine>[];
+  var balance = 0.0;
+  var dayIn = 0.0;
+  var dayOut = 0.0;
+  for (var i = 0; i < rows.length; i++) {
+    final r = rows[i];
+    balance += r.cash;
+    if (r.cash > 0) {
+      dayIn += r.cash;
+    } else {
+      dayOut -= r.cash;
+    }
+    out.add(TreasuryLine(
+      date: r.date,
+      label: r.ref.isEmpty || r.kind == 'expense' ? r.kindLabel : '${r.kindLabel} ${r.ref}',
+      party: r.party,
+      accountName: r.accountName,
+      inAmount: r.cash > 0 ? r.cash : 0,
+      outAmount: r.cash < 0 ? -r.cash : 0,
+      balance: balance,
+    ));
+    final lastOfDay = i == rows.length - 1 || rows[i + 1].date != r.date;
+    if (lastOfDay) {
+      out.add(TreasuryLine(
+        date: r.date,
+        label: 'تقفيل يوم',
+        party: '',
+        accountName: '',
+        inAmount: dayIn,
+        outAmount: dayOut,
+        balance: balance,
+        isClosing: true,
+      ));
+      dayIn = 0;
+      dayOut = 0;
+    }
+  }
+  return out;
 }
 
 class ExpensesPageData {
   const ExpensesPageData({
     required this.expenses,
     required this.ledger,
-    required this.custodies,
+    required this.accounts,
     required this.cashBalance,
     required this.revenue,
     required this.cogs,
@@ -363,7 +502,9 @@ class ExpensesPageData {
 
   final List<ExpenseRow> expenses;
   final List<LedgerRow> ledger;
-  final List<CustodyRow> custodies;
+  final List<CashAccountRow> accounts;
+
+  /// Total of every cash account (box + custody holders + wallet).
   final double cashBalance;
   final double revenue;
   final double cogs;
@@ -371,7 +512,10 @@ class ExpensesPageData {
 
   double get grossProfit => revenue - cogs;
   double get netProfit => grossProfit - totalExpenses;
-  double get openCustody => custodies.fold(0, (s, c) => s + c.amount);
+
+  /// Money held by people and wallets (outside the main box).
+  double get outsideBox =>
+      accounts.where((a) => a.kind != 'box').fold(0, (s, a) => s + a.balance);
 }
 
 // ── Invoices & accounts ───────────────────────────────────────────

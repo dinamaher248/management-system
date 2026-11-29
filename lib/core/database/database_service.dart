@@ -27,7 +27,7 @@ class DatabaseService {
         path ?? inMemoryDatabasePath,
         options: OpenDatabaseOptions(
           singleInstance: false,
-          version: 18,
+          version: 19,
           onCreate: (db, version) async {
             await db.execute('PRAGMA foreign_keys = ON');
             await _createSchema(db);
@@ -35,6 +35,7 @@ class DatabaseService {
           onOpen: (db) async {
             await db.execute('PRAGMA foreign_keys = ON');
             await _ensureProductsMinStockAlert(db);
+            await ensureCashAccountsSchema(db);
           },
         ),
       );
@@ -48,7 +49,7 @@ class DatabaseService {
     _db = await _dbFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 18,
+        version: 19,
         onCreate: (db, version) async {
           await db.execute('PRAGMA foreign_keys = ON');
           await _createSchema(db);
@@ -352,6 +353,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           // ── v17 tables (safe re-creation on every open) ───────────────
           await _ensureV17Tables(db);
           await _ensureProductsMinStockAlert(db);
+          await ensureCashAccountsSchema(db);
         },
       ),
     );
@@ -1288,6 +1290,56 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
       "('expense', 'supplier_payment', 'sale_return_refund', 'purchase_return_refund') "
       "OR (transaction_type = 'collection' AND COALESCE(related_type, '') != 'invoice')",
     );
+  }
+
+  /// v19 (safe on every open): cash accounts (الخزنة، الأشخاص، المحفظة),
+  /// transfers between them, the account of each money row, and the product
+  /// color and size.
+  Future<void> ensureCashAccountsSchema(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS cash_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'person',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+)''');
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS cash_transfers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_account_id INTEGER NOT NULL,
+  to_account_id INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  notes TEXT,
+  created_at TEXT NOT NULL
+)''');
+    final now = DateTime.now().toIso8601String();
+    await db.rawInsert(
+      "INSERT OR IGNORE INTO cash_accounts (id, name, kind, is_active, created_at) "
+      "VALUES (1, 'الخزنة', 'box', 1, ?)",
+      [now],
+    );
+    Future<void> addColumn(String table, String column, String type) async {
+      final cols = await db.rawQuery('PRAGMA table_info($table)');
+      if (cols.isEmpty) return;
+      if (!cols.any((c) => c['name'] == column)) {
+        await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+      }
+    }
+
+    for (final t in [
+      'purchase_documents',
+      'supplier_payments',
+      'payments',
+      'expenses',
+      'treasury_transactions',
+      'invoices',
+    ]) {
+      await addColumn(t, 'cash_account_id', 'INTEGER NOT NULL DEFAULT 1');
+    }
+    await addColumn('products', 'color', "TEXT NOT NULL DEFAULT ''");
+    await addColumn('products', 'size', "TEXT NOT NULL DEFAULT ''");
   }
 
   /// Puts each product's total stock in the main warehouse (hub 1).

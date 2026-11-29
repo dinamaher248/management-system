@@ -38,6 +38,11 @@ class CustomersPage extends StatelessWidget {
                   value: Fmt.money(credit),
                   valueColor: AppTokens.secondary,
                 ),
+                NumberCard(
+                  title: 'الفرق بين الآجل والتحصيل',
+                  value: Fmt.money(customersCreditTotal(rows)),
+                  valueColor: AppTokens.secondary,
+                ),
               ]),
               const SizedBox(height: AppTokens.s2),
               Expanded(

@@ -16,13 +16,16 @@ class _ProductFormState extends State<ProductForm> with FormSaver {
   static const _units = ['كرتون', 'كيس', 'كيلو', 'قطعة'];
 
   final _name = TextEditingController();
+  final _color = TextEditingController();
+  final _size = TextEditingController();
   final _min = TextEditingController();
   String _unit = _units.first;
 
   @override
   void dispose() {
-    _name.dispose();
-    _min.dispose();
+    for (final c in [_name, _color, _size, _min]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -37,10 +40,19 @@ class _ProductFormState extends State<ProductForm> with FormSaver {
           name: _name.text,
           unit: _unit,
           minAlert: numberOf(_min),
+          color: _color.text,
+          size: _size.text,
         ),
       ),
       fields: [
         AppTextField(label: 'اسم الصنف', controller: _name),
+        Row(
+          children: [
+            Expanded(child: AppTextField(label: 'اللون (اختياري)', controller: _color)),
+            const SizedBox(width: AppTokens.s2),
+            Expanded(child: AppTextField(label: 'المقاس (اختياري)', controller: _size)),
+          ],
+        ),
         AppDropdownField<String>(
           label: 'الوحدة',
           value: _unit,

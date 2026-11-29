@@ -55,6 +55,13 @@ class PurchasesPage extends StatelessWidget {
                   value: Fmt.money(data.owedBySuppliers),
                   valueColor: AppTokens.success,
                 ),
+                NumberCard(
+                  title: 'صافي مديونية الموردين',
+                  value: data.netSupplierDebt >= 0
+                      ? Fmt.money(data.netSupplierDebt)
+                      : '${Fmt.money(-data.netSupplierDebt)} لنا',
+                  valueColor: data.netSupplierDebt >= 0 ? AppTokens.danger : AppTokens.success,
+                ),
               ]),
               const SizedBox(height: AppTokens.s2),
               const PageTabs(tabs: ['فواتير الشراء', 'الموردون']),

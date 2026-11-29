@@ -17,7 +17,7 @@ class BackupService {
   static const String dailyBackupFileName = 'erp_daily_backup.db';
 
   /// Database schema version written into every backup's file name.
-  static const int schemaVersion = 18;
+  static const int schemaVersion = 19;
 
   /// Versioned backup file name, e.g. `alruya_backup_v0007_s18_20261128_1615.db`
   /// (v = running backup number, s = database schema version).

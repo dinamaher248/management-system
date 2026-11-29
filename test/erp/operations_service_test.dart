@@ -4,6 +4,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:crates_management_system/core/config/app_config.dart';
 import 'package:crates_management_system/core/database/database_service.dart';
 import 'package:crates_management_system/core/services/inventory_service.dart';
+import 'package:crates_management_system/core/services/opening_stock_import.dart';
+import 'package:crates_management_system/core/services/operations_models.dart';
 import 'package:crates_management_system/core/services/operations_service.dart';
 import 'package:crates_management_system/core/services/reporting_service.dart';
 import 'package:crates_management_system/core/services/treasury_service.dart';
@@ -149,16 +151,93 @@ void main() {
     expect(page.cashBalance, -2000 + 1500 - 200);
   });
 
-  test('custody stays inside the treasury; the unreturned part becomes an expense', () async {
-    await ops.addTreasuryEntry(deposit: true, amount: 5000, date: day);
-    final id = await ops.giveCustody(holder: 'أحمد', amount: 1000, date: day);
-    expect(await ops.cashBalance(), 4000);
-    expect((await ops.openCustodies()).single.amount, 1000);
+  test('cash accounts: custody holders count inside the treasury total', () async {
+    await ops.addTreasuryEntry(deposit: true, amount: 5000, date: day, notes: 'رصيد افتتاحي');
+    final ahmed = await ops.addCashAccount(name: 'أحمد');
+    final wallet = await ops.addCashAccount(name: 'المحفظة', kind: 'wallet');
 
-    await ops.settleCustody(custodyId: id, returned: 700, date: day);
-    expect(await ops.cashBalance(), 4700);
-    expect(await ops.openCustodies(), isEmpty);
-    expect((await ops.expenses()).single.amount, 300);
+    // Custody = transfer from الخزنة to أحمد: the total does not change.
+    await ops.transferCash(fromAccountId: 1, toAccountId: ahmed, amount: 1000, date: day);
+    expect(await ops.cashBalance(), 5000);
+
+    // أحمد pays an expense from his custody; a customer pays into the wallet.
+    await ops.addExpense(amount: 300, category: 'وقود', description: '', date: day, accountId: ahmed);
+    await ops.collectFromCustomer(customerId: 1, amount: 200, date: day, accountId: wallet);
+
+    final accounts = {for (final a in await ops.cashAccounts()) a.name: a.balance};
+    expect(accounts['الخزنة'], 4000);
+    expect(accounts['أحمد'], 700);
+    expect(accounts['المحفظة'], 200);
+    expect(await ops.cashBalance(), 4900);
+
+    expect(
+      () => ops.transferCash(fromAccountId: ahmed, toAccountId: ahmed, amount: 1, date: day),
+      throwsA(isA<OperationException>()),
+    );
+    expect(() => ops.addCashAccount(name: 'أحمد'), throwsA(isA<OperationException>()));
+  });
+
+  test('daily treasury sheet: running balance and a closing line per day', () async {
+    await ops.addTreasuryEntry(deposit: true, amount: 1000, date: day);
+    await ops.addExpense(amount: 100, category: 'أخرى', description: '', date: day);
+    await ops.addExpense(amount: 50, category: 'أخرى', description: '', date: '2026-11-21');
+    final ahmed = await ops.addCashAccount(name: 'أحمد');
+    await ops.transferCash(fromAccountId: 1, toAccountId: ahmed, amount: 200, date: '2026-11-21');
+
+    final lines = buildTreasuryLines(await ops.ledger());
+    // all accounts: transfers are hidden (they do not change the total)
+    expect(lines.map((l) => l.isClosing).toList(), [false, false, true, false, true]);
+    expect(lines[1].balance, 900);
+    expect(lines[2].inAmount, 1000);
+    expect(lines[2].outAmount, 100);
+    expect(lines[2].balance, 900);
+    expect(lines.last.balance, 850);
+
+    final box = buildTreasuryLines(await ops.ledger(), accountId: 1);
+    expect(box.last.balance, 650);
+    final his = buildTreasuryLines(await ops.ledger(), accountId: ahmed);
+    expect(his.first.inAmount, 200);
+    expect(his.last.balance, 200);
+  });
+
+  test('opening stock, color and size', () async {
+    final red = await ops.addProduct(name: 'تيشيرت', unit: 'قطعة', color: 'أحمر', size: 'XL');
+    expect(
+      () => ops.addProduct(name: 'تيشيرت', unit: 'قطعة', color: 'أحمر', size: 'XL'),
+      throwsA(isA<OperationException>()),
+    );
+    await ops.addOpeningStock(productId: red, quantity: 10, unitCost: 50);
+
+    final n = await ops.importOpeningStock(const [
+      OpeningStockLine(name: 'تيشيرت', color: 'أحمر', size: 'XL', quantity: 5, unitCost: 80),
+      OpeningStockLine(name: 'تيشيرت', color: 'أزرق', size: 'L', quantity: 4, unitCost: 60),
+    ]);
+    expect(n, 2);
+
+    final stock = await ops.stock();
+    final r = stock.firstWhere((s) => s.productId == red);
+    expect(r.quantity, 15);
+    expect(r.wac, closeTo(60, 0.001)); // (10×50 + 5×80) / 15
+    expect(r.label, 'تيشيرت - أحمر - XL');
+    final blue = stock.firstWhere((s) => s.color == 'أزرق');
+    expect(blue.quantity, 4);
+    expect(await ops.cashBalance(), 0); // opening stock moves no cash
+
+    expect((await ops.productOptions()).map((o) => o.name), contains('تيشيرت - أزرق - L'));
+  });
+
+  test('cards: credit vs collected and net supplier debt', () async {
+    final c = await ops.addCustomer(name: 'محل', openingDebt: 1000);
+    await ops.collectFromCustomer(customerId: c, amount: 400, date: day);
+    final sales = await ops.salesPage();
+    expect(sales.creditVsCollected, 600);
+
+    final a = await ops.addSupplier(name: 'أ', openingBalance: 500);
+    final b = await ops.addSupplier(name: 'ب');
+    await ops.paySupplier(supplierId: b, amount: 200, date: day);
+    final page = await ops.purchasesPage();
+    expect(page.netSupplierDebt, 300);
+    expect(a, isNot(b));
   });
 
   test('rules: no date before 19/11/2026, no sale beyond stock', () async {

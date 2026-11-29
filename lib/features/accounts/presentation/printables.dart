@@ -132,39 +132,53 @@ class Printables {
   Future<void> stockReport() async {
     final rows = await _ops.stock();
     final value = rows.fold<double>(0, (s, r) => s + r.value);
+    final qty = rows.fold<double>(0, (s, r) => s + r.quantity);
     return _printer.printDocument(
       title: 'تقرير المخزون',
       info: const ['كل الأصناف في المخزن الرئيسي'],
       tables: [
         PrintTable(
-          headers: const ['الصنف', 'الوحدة', 'الكمية', 'متوسط التكلفة', 'القيمة'],
+          headers: const ['الصنف', 'اللون', 'المقاس', 'الوحدة', 'الكمية', 'متوسط التكلفة', 'القيمة'],
           rows: [
             for (final r in rows)
-              [r.name, r.unit, Fmt.qty(r.quantity), Fmt.money(r.wac), Fmt.money(r.value)],
+              [r.name, r.color, r.size, r.unit, Fmt.qty(r.quantity), Fmt.money(r.wac), Fmt.money(r.value)],
           ],
-          totals: ['قيمة المخزون: ${Fmt.money(value)}'],
+          totals: ['إجمالي الكمية: ${Fmt.qty(qty)}', 'قيمة المخزون: ${Fmt.money(value)}'],
         ),
       ],
     );
   }
 
+  /// The daily treasury sheet: account balances, then every cash movement
+  /// with وارد / منصرف / الرصيد and a closing line per day.
   Future<void> treasuryReport() async {
-    final rows = await _ops.ledger();
-    final balance = await _ops.cashBalance();
-    return _printer.printDocument(title: 'حركة الخزينة', tables: [
+    final accounts = await _ops.cashAccounts();
+    final lines = buildTreasuryLines(await _ops.ledger());
+    final total = accounts.fold<double>(0, (s, a) => s + a.balance);
+    return _printer.printDocument(title: 'حركة الخزينة اليومية', tables: [
       PrintTable(
-        headers: const ['التاريخ', 'النوع', 'الطرف / البيان', 'القيمة', 'حركة الخزينة'],
+        title: 'أرصدة الحسابات',
+        headers: const ['الحساب', 'النوع', 'الرصيد'],
         rows: [
-          for (final r in rows)
+          for (final a in accounts) [a.name, a.kindLabel, Fmt.money(a.balance)],
+        ],
+        totals: ['إجمالي الخزينة: ${Fmt.money(total)}'],
+      ),
+      PrintTable(
+        title: 'الحركة اليومية',
+        headers: const ['التاريخ', 'البيان', 'الطرف', 'الحساب', 'وارد', 'منصرف', 'الرصيد'],
+        rows: [
+          for (final l in lines)
             [
-              _d(r.date),
-              r.kindLabel,
-              r.party,
-              Fmt.money(r.total),
-              r.cash.abs() < 0.005 ? 'آجل' : '${r.cash > 0 ? '+' : '-'} ${Fmt.money(r.cash.abs())}',
+              l.isClosing ? '' : _d(l.date),
+              l.isClosing ? 'تقفيل يوم ${_d(l.date)}' : l.label,
+              l.party,
+              l.accountName,
+              l.inAmount > 0 ? Fmt.money(l.inAmount) : '',
+              l.outAmount > 0 ? Fmt.money(l.outAmount) : '',
+              Fmt.money(l.balance),
             ],
         ],
-        totals: ['رصيد الخزينة: ${Fmt.money(balance)}'],
       ),
     ]);
   }

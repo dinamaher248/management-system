@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../core/design/design.dart';
 import '../../../../../core/di/injection.dart' as di;
+import '../../../../../core/presentation/account_field.dart';
 import '../../../../../core/presentation/form_helpers.dart';
 import '../../../../../core/services/operations_models.dart';
 import '../../../../../core/services/operations_service.dart';
@@ -17,6 +18,7 @@ class CollectionForm extends StatefulWidget {
 }
 
 class _CollectionFormState extends State<CollectionForm> with FormSaver {
+  int _accountId = 1;
   final _amount = TextEditingController();
   final _notes = TextEditingController();
 
@@ -40,6 +42,7 @@ class _CollectionFormState extends State<CollectionForm> with FormSaver {
           amount: numberOf(_amount),
           date: isoDate,
           notes: textOf(_notes),
+          accountId: _accountId,
         ),
       ),
       fields: [
@@ -48,6 +51,7 @@ class _CollectionFormState extends State<CollectionForm> with FormSaver {
           style: AppType.bodyBold.copyWith(color: AppTokens.secondary),
         ),
         AppTextField(label: 'المبلغ', controller: _amount, isNumber: true),
+        AccountField(label: 'استلمها', value: _accountId, onChanged: (v) => setState(() => _accountId = v)),
         AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
         AppTextField(label: 'ملاحظات', controller: _notes),
       ],

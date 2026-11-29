@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../core/design/design.dart';
 import '../../../../../core/di/injection.dart' as di;
+import '../../../../../core/presentation/account_field.dart';
 import '../../../../../core/presentation/form_helpers.dart';
 import '../../../../../core/services/operations_models.dart';
 import '../../../../../core/services/operations_service.dart';
@@ -19,6 +20,7 @@ class SupplierPaymentForm extends StatefulWidget {
 
 class _SupplierPaymentFormState extends State<SupplierPaymentForm> with FormSaver {
   int? _supplierId;
+  int _accountId = 1;
   final _amount = TextEditingController();
   final _notes = TextEditingController();
 
@@ -48,6 +50,7 @@ class _SupplierPaymentFormState extends State<SupplierPaymentForm> with FormSave
           amount: numberOf(_amount),
           date: isoDate,
           notes: textOf(_notes),
+          accountId: _accountId,
         ),
       ),
       fields: [
@@ -67,6 +70,7 @@ class _SupplierPaymentFormState extends State<SupplierPaymentForm> with FormSave
             ),
           ),
         AppTextField(label: 'المبلغ', controller: _amount, isNumber: true),
+        AccountField(label: 'من حساب', value: _accountId, onChanged: (v) => setState(() => _accountId = v)),
         AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
         AppTextField(label: 'ملاحظات', controller: _notes),
       ],

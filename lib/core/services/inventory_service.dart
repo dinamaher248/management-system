@@ -111,6 +111,49 @@ class InventoryService {
     });
   }
 
+  // ── Opening balance ────────────────────────────────────────────
+
+  /// Puts an opening stock quantity in [hubId] at [unitCost] (raises stock
+  /// and WAC like a purchase, without a supplier or any cash).
+  Future<void> postOpeningStock({
+    required int hubId,
+    required int productId,
+    required double quantity,
+    required double unitCost,
+    required String date,
+  }) async {
+    await _db.runInTransaction((txn) async {
+      final now = DateTime.now().toIso8601String();
+      final movRef = _generateRef('OPN');
+      final currentQty = await _db.getHubStock(hubId, productId, txn);
+      await _db.upsertHubStock(txn, hubId, productId, currentQty + quantity);
+      final newWac = await _wac.applyPurchase(
+        txn: txn,
+        productId: productId,
+        addedQty: quantity,
+        effectiveCost: unitCost < 0 ? 0 : unitCost,
+        triggerRef: movRef,
+      );
+      await txn.insert('inventory_movements', {
+        'movement_ref': movRef,
+        'movement_type': 'opening_balance',
+        'product_id': productId,
+        'source_hub_id': null,
+        'dest_hub_id': hubId,
+        'quantity': quantity,
+        'wac_at_movement': newWac,
+        'value_moved': quantity * unitCost,
+        'related_doc_id': null,
+        'related_doc_type': 'opening_balance',
+        'posted_date': date,
+        'posted_by': null,
+        'node_id': 'A',
+        'sync_status': 'local',
+        'created_at': now,
+      });
+    });
+  }
+
   // ── Internal transfer ──────────────────────────────────────────
 
   /// Transfers stock from one hub to another atomically.

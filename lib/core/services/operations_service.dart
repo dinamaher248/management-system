@@ -4,6 +4,7 @@ import '../config/app_config.dart';
 import '../database/database_service.dart';
 import '../database/ledger_sql.dart';
 import 'inventory_service.dart';
+import 'opening_stock_import.dart';
 import 'operations_models.dart';
 import 'reporting_service.dart';
 import 'treasury_service.dart';
@@ -57,14 +58,56 @@ class OperationsService {
     if (v <= 0) throw OperationException('$what يجب أن يكون أكبر من صفر');
   }
 
+  /// SQL for a product's display label (name - color - size) on alias [p].
+  static String _labelSql(String p) =>
+      "($p.name || CASE WHEN COALESCE($p.color, '') != '' THEN ' - ' || $p.color ELSE '' END"
+      " || CASE WHEN COALESCE($p.size, '') != '' THEN ' - ' || $p.size ELSE '' END)";
+
+  Future<void> _checkAccount(int accountId) async {
+    final r = await _db.query(
+      'SELECT id FROM cash_accounts WHERE id = ? AND is_active = 1',
+      [accountId],
+    );
+    if (r.isEmpty) throw const OperationException('اختر الحساب (الخزنة أو الشخص)');
+  }
+
   // ════════════════════════════════════════════════════════════════
   // Reads
   // ════════════════════════════════════════════════════════════════
 
   Future<List<OptionItem>> productOptions() async {
-    final rows = await _db.getProducts();
-    return [for (final r in rows) OptionItem(r['id'] as int, r['name'] as String)];
+    final rows = await _db.query(
+      'SELECT id, name, color, size FROM products WHERE is_active = 1 '
+      'ORDER BY name, color, size',
+    );
+    return [
+      for (final r in rows)
+        OptionItem(
+          r['id'] as int,
+          productLabel(
+            r['name'].toString(),
+            r['color']?.toString() ?? '',
+            r['size']?.toString() ?? '',
+          ),
+        ),
+    ];
   }
+
+  /// Cash accounts with their balances. The treasury total is their sum.
+  Future<List<CashAccountRow>> cashAccounts() async {
+    final rows = await _db.query('''
+      SELECT a.id, a.name, a.kind,
+        COALESCE((SELECT SUM(l.cash) FROM ($ledgerSql) l
+                  WHERE l.account_id = a.id), 0) AS balance
+      FROM cash_accounts a
+      WHERE a.is_active = 1
+      ORDER BY a.id
+    ''');
+    return rows.map(CashAccountRow.fromMap).toList();
+  }
+
+  Future<List<OptionItem>> accountOptions() async =>
+      [for (final a in await cashAccounts()) a.option];
 
   Future<List<SupplierRow>> suppliers() async {
     final rows = await _db.query('''
@@ -85,7 +128,7 @@ class OperationsService {
   Future<List<PurchaseRow>> purchases() async {
     final rows = await _db.query('''
       SELECT pd.*, COALESCE(s.name, '') AS supplier_name,
-        COALESCE((SELECT GROUP_CONCAT(p.name || ' × ' || pl.quantity, '، ')
+        COALESCE((SELECT GROUP_CONCAT(${_labelSql('p')} || ' × ' || pl.quantity, '، ')
                   FROM purchase_lines pl JOIN products p ON p.id = pl.product_id
                   WHERE pl.purchase_id = pd.id), '') AS items
       FROM purchase_documents pd
@@ -99,6 +142,7 @@ class OperationsService {
         purchases: await purchases(),
         suppliers: await suppliers(),
         products: await productOptions(),
+        accounts: await accountOptions(),
       );
 
   Future<List<CustomerRow>> customers() async {
@@ -108,8 +152,8 @@ class OperationsService {
     return rows.map(CustomerRow.fromMap).toList();
   }
 
-  static const _salesSelect = '''
-    SELECT i.*, COALESCE(p.name, i.transaction_type) AS product_name
+  static final _salesSelect = '''
+    SELECT i.*, COALESCE(${_labelSql('p')}, i.transaction_type) AS product_name
     FROM invoices i
     LEFT JOIN products p ON p.id = i.product_id
   ''';
@@ -126,6 +170,7 @@ class OperationsService {
         sales: await sales(),
         customers: await customers(),
         products: await stock(),
+        accounts: await accountOptions(),
       );
 
   Future<CustomerCardData> customerCard(int customerId) async {
@@ -152,14 +197,14 @@ class OperationsService {
   /// Company stock per product (all of it sits in the main warehouse).
   Future<List<StockRow>> stock() async {
     final rows = await _db.query('''
-      SELECT p.id, p.name, p.unit, p.min_stock_alert,
+      SELECT p.id, p.name, p.color, p.size, p.unit, p.min_stock_alert,
         COALESCE((SELECT SUM(hs.quantity) FROM hub_stock hs
                   WHERE hs.product_id = p.id), 0) AS quantity,
         COALESCE(pw.current_wac, 0) AS current_wac
       FROM products p
       LEFT JOIN product_wac pw ON pw.product_id = p.id
       WHERE p.is_active = 1
-      ORDER BY p.name
+      ORDER BY p.name, p.color, p.size
     ''');
     return rows.map(StockRow.fromMap).toList();
   }
@@ -173,33 +218,21 @@ class OperationsService {
 
   Future<List<LedgerRow>> ledger() async {
     final rows = await _db.query(
-      'SELECT * FROM ($ledgerSql) ORDER BY date DESC, created_at DESC',
+      "SELECT l.*, COALESCE(a.name, '') AS account_name FROM ($ledgerSql) l "
+      'LEFT JOIN cash_accounts a ON a.id = l.account_id '
+      'ORDER BY l.date DESC, l.created_at DESC',
     );
     return rows.map(LedgerRow.fromMap).toList();
   }
 
   Future<double> cashBalance() => _db.getTreasuryBalance();
 
-  Future<List<CustodyRow>> openCustodies() async {
-    final list = await _treasury.getDriverCustodies(status: 'pending');
-    return [
-      for (final c in list)
-        CustodyRow(
-          id: c.id,
-          holder: c.driverName,
-          amount: c.amount,
-          date: c.date,
-          notes: c.notes ?? '',
-        ),
-    ];
-  }
-
   Future<ExpensesPageData> expensesPage() async {
     final fs = await _reporting.getFinancialStatement();
     return ExpensesPageData(
       expenses: await expenses(),
       ledger: await ledger(),
-      custodies: await openCustodies(),
+      accounts: await cashAccounts(),
       cashBalance: await cashBalance(),
       revenue: fs.totalRevenue,
       cogs: fs.totalCogs,
@@ -404,10 +437,12 @@ class OperationsService {
     required double paid,
     required String date,
     String? notes,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitCost, 'السعر');
+    await _checkAccount(accountId);
     final total = quantity * unitCost;
     if (paid < 0 || paid > total + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
@@ -425,6 +460,7 @@ class OperationsService {
         'transport_cost': 0,
         'paid_amount': paid,
         'notes': notes,
+        'cash_account_id': accountId,
         'created_at': _now(),
       });
       await txn.insert('purchase_lines', {
@@ -463,9 +499,11 @@ class OperationsService {
     required double amount,
     required String date,
     String? notes,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(amount, 'المبلغ');
+    await _checkAccount(accountId);
     final id = await _db.insert('supplier_payments', {
       'payment_ref': _ref('SPY'),
       'supplier_id': supplierId,
@@ -473,6 +511,7 @@ class OperationsService {
       'payment_date': date,
       'method': 'cash',
       'notes': notes,
+      'cash_account_id': accountId,
       'created_at': _now(),
     });
     _changed();
@@ -508,10 +547,12 @@ class OperationsService {
     required double paid,
     required String date,
     String? notes,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitPrice, 'السعر');
+    await _checkAccount(accountId);
     final amount = quantity * unitPrice;
     if (paid < 0 || paid > amount + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
@@ -522,7 +563,10 @@ class OperationsService {
     }
     final cust = await _db.query('SELECT name FROM customers WHERE id = ?', [customerId]);
     if (cust.isEmpty) throw const OperationException('اختر العميل');
-    final prod = await _db.query('SELECT name FROM products WHERE id = ?', [productId]);
+    final prod = await _db.query(
+      "SELECT ${_labelSql('p')} AS name FROM products p WHERE p.id = ?",
+      [productId],
+    );
 
     final remaining = amount - paid;
     final number = _ref('INV');
@@ -543,6 +587,7 @@ class OperationsService {
       'notes': notes,
       'product_id': productId,
       'hub_id': AppConfig.mainWarehouseId,
+      'cash_account_id': accountId,
       'created_at': _now(),
     });
     try {
@@ -565,10 +610,11 @@ class OperationsService {
       [amount, paid, customerId],
     );
     if (paid > 0) {
-      await _treasury.recordTransaction(
+      await _treasuryRow(
         type: 'collection',
         amount: paid,
         date: date,
+        accountId: accountId,
         relatedId: id,
         relatedType: 'invoice',
         notes: 'نقدي مع فاتورة بيع $number',
@@ -585,9 +631,11 @@ class OperationsService {
     required double amount,
     required String date,
     String? notes,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(amount, 'المبلغ');
+    await _checkAccount(accountId);
     late int id;
     await _db.runInTransaction((txn) async {
       id = await txn.insert('payments', {
@@ -598,6 +646,7 @@ class OperationsService {
         'notes': notes,
         'type': 'collect',
         'date': date,
+        'cash_account_id': accountId,
         'created_at': _now(),
       });
       await txn.rawUpdate(
@@ -637,11 +686,40 @@ class OperationsService {
     required String name,
     required String unit,
     double minAlert = 0,
+    String color = '',
+    String size = '',
   }) async {
     if (name.trim().isEmpty) throw const OperationException('اكتب اسم الصنف');
+    final existing = await _findProduct(name, color, size);
+    if (existing != null) {
+      throw OperationException('الصنف "${productLabel(name.trim(), color.trim(), size.trim())}" موجود بالفعل');
+    }
+    final id = await _insertProduct(name: name, unit: unit, minAlert: minAlert, color: color, size: size);
+    _changed();
+    return id;
+  }
+
+  Future<int?> _findProduct(String name, String color, String size) async {
+    final r = await _db.query(
+      "SELECT id FROM products WHERE is_active = 1 AND TRIM(name) = ? "
+      "AND COALESCE(color, '') = ? AND COALESCE(size, '') = ?",
+      [name.trim(), color.trim(), size.trim()],
+    );
+    return r.isEmpty ? null : r.first['id'] as int;
+  }
+
+  Future<int> _insertProduct({
+    required String name,
+    required String unit,
+    double minAlert = 0,
+    String color = '',
+    String size = '',
+  }) async {
     final now = _now();
     final id = await _db.insert('products', {
       'name': name.trim(),
+      'color': color.trim(),
+      'size': size.trim(),
       'unit': unit.trim().isEmpty ? 'كرتون' : unit.trim(),
       'min_stock_alert': minAlert,
       'is_active': 1,
@@ -654,8 +732,46 @@ class OperationsService {
       'total_value': 0,
       'updated_at': now,
     });
-    _changed();
     return id;
+  }
+
+  /// رصيد افتتاحي لصنف: stock in the main warehouse on the opening date.
+  Future<void> addOpeningStock({
+    required int productId,
+    required double quantity,
+    required double unitCost,
+  }) async {
+    _checkPositive(quantity, 'الكمية');
+    if (unitCost < 0) throw const OperationException('التكلفة لا يمكن أن تكون سالبة');
+    await _inventory.postOpeningStock(
+      hubId: AppConfig.mainWarehouseId,
+      productId: productId,
+      quantity: quantity,
+      unitCost: unitCost,
+      date: AppConfig.openingDateIso,
+    );
+    _changed();
+  }
+
+  /// Imports opening stock lines (from Excel). Products are matched by name,
+  /// color and size, and created when missing. Returns the lines imported.
+  Future<int> importOpeningStock(List<OpeningStockLine> lines) async {
+    var count = 0;
+    for (final l in lines) {
+      if (l.name.trim().isEmpty || l.quantity <= 0) continue;
+      final id = await _findProduct(l.name, l.color, l.size) ??
+          await _insertProduct(name: l.name, unit: l.unit, color: l.color, size: l.size);
+      await _inventory.postOpeningStock(
+        hubId: AppConfig.mainWarehouseId,
+        productId: id,
+        quantity: l.quantity,
+        unitCost: l.unitCost < 0 ? 0 : l.unitCost,
+        date: AppConfig.openingDateIso,
+      );
+      count++;
+    }
+    _changed();
+    return count;
   }
 
   Future<int> addExpense({
@@ -663,92 +779,115 @@ class OperationsService {
     required String category,
     required String description,
     required String date,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(amount, 'المبلغ');
+    await _checkAccount(accountId);
     final id = await _db.insert('expenses', {
       'amount': amount,
       'category': category,
       'description': description.trim().isEmpty ? category : description.trim(),
       'date': date,
+      'cash_account_id': accountId,
       'created_at': _now(),
     });
     _changed();
     return id;
   }
 
-  /// Deposit (positive) or withdrawal (negative) done on the treasury page.
+  Future<int> _treasuryRow({
+    required String type,
+    required double amount,
+    required String date,
+    required int accountId,
+    int? relatedId,
+    String? relatedType,
+    String? notes,
+  }) async {
+    final id = await _treasury.recordTransaction(
+      type: type,
+      amount: amount,
+      date: date,
+      relatedId: relatedId,
+      relatedType: relatedType,
+      notes: notes,
+    );
+    await _db.update(
+      'treasury_transactions',
+      {'cash_account_id': accountId},
+      'id = ?',
+      [id],
+    );
+    return id;
+  }
+
+  /// Deposit or withdrawal on a cash account. An opening cash balance is a
+  /// deposit dated on the opening day.
   Future<int> addTreasuryEntry({
     required bool deposit,
     required double amount,
     required String date,
     String? notes,
+    int accountId = 1,
   }) async {
     _checkDate(date);
     _checkPositive(amount, 'المبلغ');
-    final id = await _treasury.recordTransaction(
+    await _checkAccount(accountId);
+    final id = await _treasuryRow(
       type: deposit ? 'capital_deposit' : 'withdrawal',
       amount: deposit ? amount : -amount,
       date: date,
+      accountId: accountId,
       notes: notes,
     );
     _changed();
     return id;
   }
 
-  /// Custody stays inside the treasury: cash leaves the box until settled.
-  Future<int> giveCustody({
-    required String holder,
+  /// A new cash account: a person holding custody or a wallet.
+  Future<int> addCashAccount({required String name, String kind = 'person'}) async {
+    if (name.trim().isEmpty) throw const OperationException('اكتب اسم الحساب');
+    final dup = await _db.query(
+      'SELECT id FROM cash_accounts WHERE is_active = 1 AND TRIM(name) = ?',
+      [name.trim()],
+    );
+    if (dup.isNotEmpty) throw const OperationException('يوجد حساب بنفس الاسم');
+    final id = await _db.insert('cash_accounts', {
+      'name': name.trim(),
+      'kind': kind == 'wallet' ? 'wallet' : 'person',
+      'is_active': 1,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  /// Moves cash between accounts (e.g. custody from الخزنة to a person, or
+  /// a person handing cash back). The treasury total does not change.
+  Future<int> transferCash({
+    required int fromAccountId,
+    required int toAccountId,
     required double amount,
     required String date,
     String? notes,
   }) async {
     _checkDate(date);
     _checkPositive(amount, 'المبلغ');
-    if (holder.trim().isEmpty) throw const OperationException('اكتب اسم المستلم');
-    final id = await _treasury.giveDriverAdvance(
-      driverId: AppConfig.custodyHolderUserId,
-      driverName: holder.trim(),
-      amount: amount,
-      date: date,
-      notes: notes,
-    );
+    if (fromAccountId == toAccountId) {
+      throw const OperationException('اختر حسابين مختلفين');
+    }
+    await _checkAccount(fromAccountId);
+    await _checkAccount(toAccountId);
+    final id = await _db.insert('cash_transfers', {
+      'from_account_id': fromAccountId,
+      'to_account_id': toAccountId,
+      'amount': amount,
+      'date': date,
+      'notes': notes,
+      'created_at': _now(),
+    });
     _changed();
     return id;
-  }
-
-  /// [returned] is the cash handed back; the rest is treated as spent and
-  /// recorded as an expense so the treasury and profit stay true.
-  Future<void> settleCustody({
-    required int custodyId,
-    required double returned,
-    required String date,
-  }) async {
-    _checkDate(date);
-    final rows = await _db.query('SELECT * FROM driver_custodies WHERE id = ?', [custodyId]);
-    if (rows.isEmpty) throw const OperationException('العهدة غير موجودة');
-    final c = rows.first;
-    final total = (c['amount'] as num).toDouble();
-    if (returned < 0 || returned > total + 0.001) {
-      throw const OperationException('المبلغ المرتجع لا يمكن أن يزيد عن العهدة');
-    }
-    final holder = c['driver_name'] as String;
-    await _treasury.settleDriverCustody(
-      custodyId: custodyId,
-      settledAmount: total,
-      date: date,
-      notes: holder,
-    );
-    final spent = total - returned;
-    if (spent > 0) {
-      await _db.insert('expenses', {
-        'amount': spent,
-        'category': 'عهدة',
-        'description': 'مصروف من عهدة $holder',
-        'date': date,
-        'created_at': _now(),
-      });
-    }
-    _changed();
   }
 }
