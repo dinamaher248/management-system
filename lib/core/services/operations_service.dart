@@ -699,6 +699,60 @@ class OperationsService {
     return id;
   }
 
+  Future<void> updateProduct({
+    required int id,
+    required String name,
+    required String unit,
+    double minAlert = 0,
+    String color = '',
+    String size = '',
+  }) async {
+    if (name.trim().isEmpty) throw const OperationException('اكتب اسم الصنف');
+    final existing = await _findProduct(name, color, size);
+    if (existing != null && existing != id) {
+      throw OperationException(
+        'الصنف "${productLabel(name.trim(), color.trim(), size.trim())}" موجود بالفعل',
+      );
+    }
+    await _db.update(
+      'products',
+      {
+        'name': name.trim(),
+        'color': color.trim(),
+        'size': size.trim(),
+        'unit': unit.trim().isEmpty ? 'كرتون' : unit.trim(),
+        'min_stock_alert': minAlert,
+      },
+      'id = ?',
+      [id],
+    );
+    _changed();
+  }
+
+  Future<void> deleteProduct(int id) async {
+    const usedMsg = 'الصنف ده مستخدم في حركات، مش هينفع يتحذف';
+    for (final sql in const [
+      'SELECT 1 FROM purchase_lines WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM sale_lines WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM invoices WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM inventory_movements WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM stock_transfers WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM wac_history WHERE product_id = ? LIMIT 1',
+      'SELECT 1 FROM hub_stock WHERE product_id = ? AND quantity != 0 LIMIT 1',
+    ]) {
+      final rows = await _db.query(sql, [id]);
+      if (rows.isNotEmpty) {
+        throw const OperationException(usedMsg);
+      }
+    }
+    await _db.runInTransaction((txn) async {
+      await txn.delete('hub_stock', where: 'product_id = ?', whereArgs: [id]);
+      await txn.delete('product_wac', where: 'product_id = ?', whereArgs: [id]);
+      await txn.delete('products', where: 'id = ?', whereArgs: [id]);
+    });
+    _changed();
+  }
+
   Future<int?> _findProduct(String name, String color, String size) async {
     final r = await _db.query(
       "SELECT id FROM products WHERE is_active = 1 AND TRIM(name) = ? "

@@ -1198,7 +1198,7 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
       );
     }
 
-    // 6. Default Customer (محمود سعيد) if customers table is empty
+    // 6. Default Customer (ممدوح سعيد) if customers table is empty
     final custCount = await db.rawQuery('SELECT COUNT(*) as c FROM customers');
     if ((custCount.first['c'] as int? ?? 0) == 0) {
       await db.rawInsert(

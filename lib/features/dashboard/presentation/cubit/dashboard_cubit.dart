@@ -29,9 +29,11 @@ class DashboardCubit extends Cubit<DashboardState> {
       // 3. Treasury Cash Balance
       final treasuryBalance = await _db.getTreasuryBalance();
 
-      // 4. Customer Debts (Total Remaining Amount on Invoices)
+      // 4. Customer Debts (Opening + Sales - Paid)
       final custDebtRows = await _db.query(
-        "SELECT COALESCE(SUM(remaining_amount), 0) as s FROM invoices WHERE status != 'cancelled'",
+        'SELECT COALESCE(SUM(COALESCE(opening_tomato_debt, 0) + COALESCE(tomato_amount, 0) '
+        '- COALESCE(paid_amount, 0)), 0) as s '
+        'FROM customers WHERE COALESCE(is_archived, 0) = 0',
       );
       final customerDebts = (custDebtRows.first['s'] as num?)?.toDouble() ?? 0.0;
 

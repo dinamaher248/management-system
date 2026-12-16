@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 
 class TrialConfig {
   // ← غيري التاريخ ده قبل كل تسليم
-  static final DateTime expiryDate = DateTime(2026, 7, 27);
+  static final DateTime expiryDate = DateTime(2026, 12, 5);
 
   static bool get isExpired {
     final now = DateTime.now();
-    final buildDate = DateTime(2026, 6, 24);
+    final buildDate = DateTime(2026, 11, 30);
     if (now.isBefore(buildDate)) return true;
     return now.isAfter(expiryDate);
   }

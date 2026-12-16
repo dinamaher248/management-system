@@ -76,6 +76,27 @@ class StockPage extends StatelessWidget {
                       style: AppType.bodyBold.copyWith(color: AppTokens.secondary),
                     ),
                   ),
+                  TableColumnDef(
+                    title: 'إجراءات',
+                    minWidth: 110,
+                    cell: (ctx, r) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'تعديل',
+                          icon: const Icon(Icons.edit_outlined, size: 20, color: AppTokens.primary),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => openForm(ctx, ProductForm(product: r)),
+                        ),
+                        IconButton(
+                          tooltip: 'حذف',
+                          icon: const Icon(Icons.delete_outline, size: 20, color: AppTokens.danger),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _confirmDelete(ctx, r),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -83,5 +104,41 @@ class StockPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmDelete(BuildContext context, StockRow product) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('تأكيد الحذف'),
+        content: Text('هل تريد حذف الصنف "${product.label}"؟'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTokens.danger),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await di.sl<OperationsService>().deleteProduct(product.productId);
+      if (context.mounted) {
+        showMessage(context, 'تم حذف الصنف');
+      }
+    } on OperationException catch (e) {
+      if (context.mounted) {
+        showMessage(context, e.message, error: true);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        showMessage(context, 'تعذر الحذف: $e', error: true);
+      }
+    }
   }
 }
