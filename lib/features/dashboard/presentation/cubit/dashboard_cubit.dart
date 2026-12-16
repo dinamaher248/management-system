@@ -14,11 +14,16 @@ class DashboardCubit extends Cubit<DashboardState> {
     try {
       final todayStr = DateTime.now().toIso8601String().substring(0, 10);
 
-      // 1. Total Sales
+      // 1. Total Sales (net of sale returns)
       final salesRows = await _db.query(
         "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE status != 'cancelled'",
       );
-      final totalSalesAmount = (salesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      final salesReturnRows = await _db.query(
+        'SELECT COALESCE(SUM(total_amount), 0) as s FROM sale_returns',
+      );
+      final totalSalesAmount =
+          ((salesRows.first['s'] as num?)?.toDouble() ?? 0.0) -
+          ((salesReturnRows.first['s'] as num?)?.toDouble() ?? 0.0);
 
       // 2. Total Purchases
       final purchaseRows = await _db.query(
@@ -95,7 +100,13 @@ class DashboardCubit extends Cubit<DashboardState> {
         "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE date = ? AND status != 'cancelled'",
         [todayStr],
       );
-      final todaySales = (todaySalesRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      final todayReturnRows = await _db.query(
+        'SELECT COALESCE(SUM(total_amount), 0) as s FROM sale_returns WHERE return_date = ?',
+        [todayStr],
+      );
+      final todaySales =
+          ((todaySalesRows.first['s'] as num?)?.toDouble() ?? 0.0) -
+          ((todayReturnRows.first['s'] as num?)?.toDouble() ?? 0.0);
 
       final todayPurchasesRows = await _db.query(
         "SELECT COALESCE(SUM(total_amount), 0) as s FROM purchase_documents WHERE purchase_date = ? AND status = 'posted'",

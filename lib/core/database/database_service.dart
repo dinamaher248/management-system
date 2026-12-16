@@ -27,7 +27,7 @@ class DatabaseService {
         path ?? inMemoryDatabasePath,
         options: OpenDatabaseOptions(
           singleInstance: false,
-          version: 19,
+          version: 20,
           onCreate: (db, version) async {
             await db.execute('PRAGMA foreign_keys = ON');
             await _createSchema(db);
@@ -49,7 +49,7 @@ class DatabaseService {
     _db = await _dbFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 19,
+        version: 20,
         onCreate: (db, version) async {
           await db.execute('PRAGMA foreign_keys = ON');
           await _createSchema(db);
@@ -290,6 +290,10 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           if (oldVersion < 18) {
             await _migrateToV18(db);
           }
+          // ── v20: sale returns ───────────────────────────────────────────
+          if (oldVersion < 20) {
+            await _migrateToV20(db);
+          }
         },
 
         onOpen: (db) async {
@@ -456,6 +460,7 @@ CREATE TABLE customers (
       cost_snapshot REAL,
       product_id INTEGER,
       hub_id INTEGER,
+      payment_method TEXT,
       FOREIGN KEY(customer_id) REFERENCES customers(id) ON DELETE SET NULL
     )''');
 
@@ -1144,6 +1149,43 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
   FOREIGN KEY(driver_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY(hub_id) REFERENCES hubs(id) ON DELETE SET NULL
 )''');
+
+    await _createSaleReturnsSchema(db);
+  }
+
+  Future<void> _createSaleReturnsSchema(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS sale_returns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  return_number TEXT NOT NULL UNIQUE,
+  customer_id INTEGER,
+  customer_name TEXT,
+  hub_id INTEGER NOT NULL DEFAULT 1,
+  return_date TEXT NOT NULL,
+  total_amount REAL NOT NULL DEFAULT 0,
+  refund_cash INTEGER NOT NULL DEFAULT 0,
+  paid_amount REAL NOT NULL DEFAULT 0,
+  cash_account_id INTEGER NOT NULL DEFAULT 1,
+  notes TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(customer_id) REFERENCES customers(id) ON DELETE SET NULL,
+  FOREIGN KEY(hub_id) REFERENCES hubs(id),
+  FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
+)''');
+
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS sale_return_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  return_id INTEGER NOT NULL,
+  product_id INTEGER NOT NULL,
+  quantity REAL NOT NULL,
+  unit_price REAL NOT NULL,
+  wac_at_return REAL NOT NULL DEFAULT 0,
+  line_total REAL NOT NULL DEFAULT 0,
+  FOREIGN KEY(return_id) REFERENCES sale_returns(id) ON DELETE CASCADE,
+  FOREIGN KEY(product_id) REFERENCES products(id)
+)''');
   }
 
   /// Seed default ERP data on first creation or v17 migration.
@@ -1168,6 +1210,11 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
       {'name': 'أكياس مايونيز', 'unit': 'كيس', 'alert': 40.0},
       {'name': 'موزاريلا', 'unit': 'كيلو', 'alert': 25.0},
     ]) {
+      final exists = await db.rawQuery(
+        'SELECT 1 FROM products WHERE TRIM(name) = ? LIMIT 1',
+        [p['name']],
+      );
+      if (exists.isNotEmpty) continue;
       await db.rawInsert(
         'INSERT OR IGNORE INTO products (name, unit, min_stock_alert, is_active, created_at) VALUES (?, ?, ?, 1, ?)',
         [p['name'], p['unit'], p['alert'], now],
@@ -1198,16 +1245,7 @@ CREATE TABLE IF NOT EXISTS driver_custodies (
       );
     }
 
-    // 6. Default Customer (ممدوح سعيد) if customers table is empty
-    final custCount = await db.rawQuery('SELECT COUNT(*) as c FROM customers');
-    if ((custCount.first['c'] as int? ?? 0) == 0) {
-      await db.rawInsert(
-        "INSERT OR IGNORE INTO customers (name, phone, address, opening_tomato_debt, created_at) VALUES ('محمود سعيد', '01000000000', 'الفرع الرئيسي', 0.0, ?)",
-        [now],
-      );
-    }
-
-    // 7. Ensure default company name in settings
+    // 6. Ensure default company name in settings
     try {
       final settings = await db.rawQuery('SELECT * FROM settings LIMIT 1');
       if (settings.isEmpty) {
@@ -1340,6 +1378,12 @@ CREATE TABLE IF NOT EXISTS cash_transfers (
     }
     await addColumn('products', 'color', "TEXT NOT NULL DEFAULT ''");
     await addColumn('products', 'size', "TEXT NOT NULL DEFAULT ''");
+    await addColumn('invoices', 'payment_method', 'TEXT');
+  }
+
+  /// v20: customer sale returns tables.
+  Future<void> _migrateToV20(Database db) async {
+    await _createSaleReturnsSchema(db);
   }
 
   /// Puts each product's total stock in the main warehouse (hub 1).
@@ -1363,7 +1407,6 @@ CREATE TABLE IF NOT EXISTS cash_transfers (
   Future<void> _ensureV17Tables(Database db) async {
     await _createErpSchema(db);
     await _ensureProductsMinStockAlert(db);
-    await _seedDefaultErpData(db);
   }
 
   // ════════════════════════════════════════════════════════════════

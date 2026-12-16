@@ -117,11 +117,13 @@ class PurchasesPageData {
     required this.suppliers,
     required this.products,
     this.accounts = const [],
+    this.hubs = const [],
   });
   final List<PurchaseRow> purchases;
   final List<SupplierRow> suppliers;
   final List<OptionItem> products;
   final List<OptionItem> accounts;
+  final List<OptionItem> hubs;
 
   double get totalPurchases => purchases.fold(0, (s, p) => s + p.total);
 
@@ -152,6 +154,7 @@ class SaleRow {
     required this.amount,
     required this.paid,
     required this.remaining,
+    this.paymentMethod,
   });
 
   factory SaleRow.fromMap(Map<String, Object?> m) => SaleRow(
@@ -166,6 +169,7 @@ class SaleRow {
         amount: _d(m['amount']),
         paid: _d(m['paid_amount']),
         remaining: _d(m['remaining_amount']),
+        paymentMethod: m['payment_method']?.toString(),
       );
 
   final int id;
@@ -179,8 +183,61 @@ class SaleRow {
   final double amount;
   final double paid;
   final double remaining;
+  final String? paymentMethod;
 
   bool get isCash => remaining <= 0.0001;
+
+  String get paymentMethodLabel =>
+      (paymentMethod != null && paymentMethod!.trim().isNotEmpty)
+          ? paymentMethod!.trim()
+          : (isCash ? 'كاش' : 'آجل');
+}
+
+class SaleReturnRow {
+  const SaleReturnRow({
+    required this.id,
+    required this.number,
+    required this.date,
+    required this.customerId,
+    required this.customerName,
+    required this.hubId,
+    required this.hubName,
+    required this.productName,
+    required this.quantity,
+    required this.unitPrice,
+    required this.totalAmount,
+    required this.refundCash,
+  });
+
+  factory SaleReturnRow.fromMap(Map<String, Object?> m) => SaleReturnRow(
+        id: m['id'] as int,
+        number: _s(m['return_number']),
+        date: _s(m['return_date']).length >= 10
+            ? _s(m['return_date']).substring(0, 10)
+            : _s(m['return_date']),
+        customerId: m['customer_id'] as int?,
+        customerName: _s(m['customer_name']),
+        hubId: (m['hub_id'] as int?) ?? 1,
+        hubName: _s(m['hub_name']),
+        productName: _s(m['product_name']),
+        quantity: _d(m['quantity']),
+        unitPrice: _d(m['unit_price']),
+        totalAmount: _d(m['total_amount']),
+        refundCash: ((m['refund_cash'] as num?)?.toInt() ?? 0) == 1,
+      );
+
+  final int id;
+  final String number;
+  final String date;
+  final int? customerId;
+  final String customerName;
+  final int hubId;
+  final String hubName;
+  final String productName;
+  final double quantity;
+  final double unitPrice;
+  final double totalAmount;
+  final bool refundCash;
 }
 
 class CustomerRow {
@@ -219,14 +276,21 @@ class SalesPageData {
     required this.customers,
     required this.products,
     this.accounts = const [],
+    this.hubs = const [],
+    this.returns = const [],
   });
   final List<SaleRow> sales;
   final List<CustomerRow> customers;
   final List<StockRow> products;
   final List<OptionItem> accounts;
+  final List<OptionItem> hubs;
+  final List<SaleReturnRow> returns;
 
-  double get totalSales => sales.fold(0, (s, x) => s + x.amount);
-  double get totalCollected => sales.fold(0, (s, x) => s + x.paid);
+  double get totalReturns => returns.fold(0, (s, r) => s + r.totalAmount);
+  double get totalSales => sales.fold<double>(0, (s, x) => s + x.amount) - totalReturns;
+  double get totalCollected =>
+      sales.fold<double>(0, (s, x) => s + x.paid) -
+      returns.where((r) => r.refundCash).fold<double>(0, (s, r) => s + r.totalAmount);
   double get totalCredit => sales.fold(0, (s, x) => s + x.remaining);
 
   /// الفرق بين الآجل والتحصيل: everything customers still owe, including
@@ -313,8 +377,14 @@ class StockRow {
 }
 
 class StockPageData {
-  const StockPageData(this.items);
+  const StockPageData(
+    this.items, {
+    this.hubs = const [],
+    this.selectedHubId = 1,
+  });
   final List<StockRow> items;
+  final List<OptionItem> hubs;
+  final int selectedHubId;
   double get totalValue => items.fold(0, (s, x) => s + x.value);
   double get totalQuantity => items.fold(0, (s, x) => s + x.quantity);
   int get lowCount => items.where((x) => x.isLow).length;
@@ -394,6 +464,7 @@ class LedgerRow {
         'purchase' => 'شراء',
         'supplier_payment' => 'سداد مورد',
         'sale' => 'بيع',
+        'sale_return' => 'مرتجع مبيعات',
         'collection' => 'تحصيل عميل',
         'expense' => 'مصروف',
         'capital_deposit' => 'إيداع',

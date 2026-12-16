@@ -42,9 +42,10 @@ class OperationsService {
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
   void _changed() => changes.value++;
 
+  static int _seq = 0;
   static String _now() => DateTime.now().toIso8601String();
   static String _ref(String prefix) =>
-      '$prefix${DateTime.now().microsecondsSinceEpoch}';
+      '$prefix${DateTime.now().microsecondsSinceEpoch}_${++_seq}';
 
   static void _checkDate(String isoDate) {
     if (isoDate.compareTo(AppConfig.openingDateIso) < 0) {
@@ -69,6 +70,21 @@ class OperationsService {
       [accountId],
     );
     if (r.isEmpty) throw const OperationException('اختر الحساب (الخزنة أو الشخص)');
+  }
+
+  Future<void> _checkHub(int hubId) async {
+    final r = await _db.query(
+      'SELECT id FROM hubs WHERE id = ? AND is_active = 1',
+      [hubId],
+    );
+    if (r.isEmpty) throw const OperationException('اختر المخزن');
+  }
+
+  Future<List<OptionItem>> hubs() async {
+    final rows = await _db.query(
+      'SELECT id, name FROM hubs WHERE is_active = 1 ORDER BY id',
+    );
+    return [for (final r in rows) OptionItem(r['id'] as int, r['name'].toString())];
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -143,6 +159,7 @@ class OperationsService {
         suppliers: await suppliers(),
         products: await productOptions(),
         accounts: await accountOptions(),
+        hubs: await hubs(),
       );
 
   Future<List<CustomerRow>> customers() async {
@@ -166,11 +183,29 @@ class OperationsService {
     return rows.map(SaleRow.fromMap).toList();
   }
 
+  Future<List<SaleReturnRow>> saleReturns() async {
+    final rows = await _db.query('''
+      SELECT sr.*,
+        COALESCE(h.name, '') AS hub_name,
+        COALESCE(${_labelSql('p')}, '') AS product_name,
+        COALESCE(srl.quantity, 0) AS quantity,
+        COALESCE(srl.unit_price, 0) AS unit_price
+      FROM sale_returns sr
+      LEFT JOIN sale_return_lines srl ON srl.return_id = sr.id
+      LEFT JOIN products p ON p.id = srl.product_id
+      LEFT JOIN hubs h ON h.id = sr.hub_id
+      ORDER BY sr.return_date DESC, sr.id DESC
+    ''');
+    return rows.map(SaleReturnRow.fromMap).toList();
+  }
+
   Future<SalesPageData> salesPage() async => SalesPageData(
         sales: await sales(),
         customers: await customers(),
-        products: await stock(),
+        products: await stock(hubId: AppConfig.mainWarehouseId),
         accounts: await accountOptions(),
+        hubs: await hubs(),
+        returns: await saleReturns(),
       );
 
   Future<CustomerCardData> customerCard(int customerId) async {
@@ -194,22 +229,31 @@ class OperationsService {
     );
   }
 
-  /// Company stock per product (all of it sits in the main warehouse).
-  Future<List<StockRow>> stock() async {
+  /// Company stock per product (for [hubId] when provided, or all hubs).
+  Future<List<StockRow>> stock({int? hubId}) async {
+    final qtySql = hubId != null
+        ? 'COALESCE((SELECT hs.quantity FROM hub_stock hs WHERE hs.product_id = p.id AND hs.hub_id = ?), 0)'
+        : 'COALESCE((SELECT SUM(hs.quantity) FROM hub_stock hs WHERE hs.product_id = p.id), 0)';
     final rows = await _db.query('''
       SELECT p.id, p.name, p.color, p.size, p.unit, p.min_stock_alert,
-        COALESCE((SELECT SUM(hs.quantity) FROM hub_stock hs
-                  WHERE hs.product_id = p.id), 0) AS quantity,
+        $qtySql AS quantity,
         COALESCE(pw.current_wac, 0) AS current_wac
       FROM products p
       LEFT JOIN product_wac pw ON pw.product_id = p.id
       WHERE p.is_active = 1
       ORDER BY p.name, p.color, p.size
-    ''');
+    ''', hubId != null ? [hubId] : null);
     return rows.map(StockRow.fromMap).toList();
   }
 
-  Future<StockPageData> stockPage() async => StockPageData(await stock());
+  Future<StockPageData> stockPage({int? hubId}) async {
+    final id = hubId ?? AppConfig.mainWarehouseId;
+    return StockPageData(
+      await stock(hubId: id),
+      hubs: await hubs(),
+      selectedHubId: id,
+    );
+  }
 
   Future<List<ExpenseRow>> expenses() async {
     final rows = await _db.query('SELECT * FROM expenses ORDER BY date DESC, id DESC');
@@ -346,6 +390,34 @@ class OperationsService {
         order: '$d|${r['created_at']}|c',
       ));
     }
+    final rets = await _db.query(
+      'SELECT return_number, return_date, total_amount, refund_cash, created_at '
+      'FROM sale_returns WHERE customer_id = ?',
+      [customerId],
+    );
+    for (final r in rets) {
+      final date = r['return_date'].toString();
+      final d = date.length >= 10 ? date.substring(0, 10) : date;
+      final created = r['created_at']?.toString() ?? '';
+      final total = (r['total_amount'] as num?)?.toDouble() ?? 0.0;
+      final ref = r['return_number']?.toString() ?? '';
+      moves.add((
+        date: d,
+        desc: 'مرتجع مبيعات $ref',
+        debit: 0,
+        credit: total,
+        order: '$d|$created|d',
+      ));
+      if (((r['refund_cash'] as num?)?.toInt() ?? 0) == 1 && total > 0) {
+        moves.add((
+          date: d,
+          desc: 'استرداد نقدي للمرتجع $ref',
+          debit: total,
+          credit: 0,
+          order: '$d|$created|e',
+        ));
+      }
+    }
     return _statement(
       isCustomer: true,
       id: customer.id,
@@ -427,7 +499,7 @@ class OperationsService {
     return id;
   }
 
-  /// One purchase line into the main warehouse. Raises stock and WAC; any
+  /// One purchase line into [hubId]. Raises stock and WAC; any
   /// unpaid part is added to the supplier's balance.
   Future<int> addPurchase({
     required int supplierId,
@@ -438,11 +510,13 @@ class OperationsService {
     required String date,
     String? notes,
     int accountId = 1,
+    int hubId = AppConfig.mainWarehouseId,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitCost, 'السعر');
     await _checkAccount(accountId);
+    await _checkHub(hubId);
     final total = quantity * unitCost;
     if (paid < 0 || paid > total + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
@@ -453,7 +527,7 @@ class OperationsService {
       id = await txn.insert('purchase_documents', {
         'document_number': docNumber,
         'supplier_id': supplierId,
-        'hub_id': AppConfig.mainWarehouseId,
+        'hub_id': hubId,
         'purchase_date': date,
         'status': 'posted',
         'total_amount': total,
@@ -477,7 +551,7 @@ class OperationsService {
     await _inventory.postPurchase(
       purchaseId: id,
       docNumber: docNumber,
-      hubId: AppConfig.mainWarehouseId,
+      hubId: hubId,
       purchaseDate: date,
       lines: [
         PurchaseLineInput(
@@ -536,7 +610,12 @@ class OperationsService {
     return id;
   }
 
-  /// A sale from the main warehouse to a customer picked on the Sales page.
+  Future<void> archiveCustomer(int id) async {
+    await _db.update('customers', {'is_archived': 1}, 'id = ?', [id]);
+    _changed();
+  }
+
+  /// A sale from [hubId] to a customer picked on the Sales page.
   /// Lowers stock (cost frozen at WAC), adds the unpaid part to the customer's
   /// credit and puts the paid part in the treasury.
   Future<int> addSale({
@@ -548,16 +627,19 @@ class OperationsService {
     required String date,
     String? notes,
     int accountId = 1,
+    int hubId = AppConfig.mainWarehouseId,
+    String? paymentMethod,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitPrice, 'السعر');
     await _checkAccount(accountId);
+    await _checkHub(hubId);
     final amount = quantity * unitPrice;
     if (paid < 0 || paid > amount + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
     }
-    final available = await _db.getHubStock(AppConfig.mainWarehouseId, productId);
+    final available = await _db.getHubStock(hubId, productId);
     if (available + 0.0001 < quantity) {
       throw OperationException('الكمية غير متوفرة في المخزن. المتاح: $available');
     }
@@ -584,16 +666,17 @@ class OperationsService {
       'paid_amount': paid,
       'remaining_amount': remaining,
       'status': remaining <= 0.0001 ? 'paid' : (paid > 0 ? 'partial' : 'unpaid'),
+      'payment_method': paymentMethod,
       'notes': notes,
       'product_id': productId,
-      'hub_id': AppConfig.mainWarehouseId,
+      'hub_id': hubId,
       'cash_account_id': accountId,
       'created_at': _now(),
     });
     try {
       await _inventory.postSale(
         invoiceId: id,
-        hubId: AppConfig.mainWarehouseId,
+        hubId: hubId,
         productId: productId,
         quantity: quantity,
         salePrice: unitPrice,
@@ -622,6 +705,172 @@ class OperationsService {
     }
     _changed();
     return id;
+  }
+
+  /// Customer sale return into [hubId]. Raises hub_stock, writes the reverse
+  /// movement row, lowers customer sales balance (`tomato_amount`), and if
+  /// [refundCash] is true also lowers `paid_amount` and writes a cash-out row
+  /// in treasury_transactions so the treasury sees the refund.
+  Future<int> addSaleReturn({
+    required int customerId,
+    required int productId,
+    required double quantity,
+    required double unitPrice,
+    required bool refundCash,
+    required String date,
+    int hubId = AppConfig.mainWarehouseId,
+    int accountId = 1,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(quantity, 'الكمية');
+    _checkPositive(unitPrice, 'السعر');
+    await _checkHub(hubId);
+    if (refundCash) await _checkAccount(accountId);
+
+    final cust = await _db.query('SELECT name FROM customers WHERE id = ?', [customerId]);
+    if (cust.isEmpty) throw const OperationException('اختر العميل');
+    final prod = await _db.query(
+      'SELECT id FROM products WHERE id = ? AND is_active = 1',
+      [productId],
+    );
+    if (prod.isEmpty) throw const OperationException('اختر الصنف');
+
+    final totalAmount = quantity * unitPrice;
+    final returnNumber = _ref('RET');
+    final now = _now();
+    late int returnId;
+
+    await _db.runInTransaction((txn) async {
+      final wacRow = await _db.getProductWac(productId, txn);
+      final wacAtReturn = (wacRow?['current_wac'] as num?)?.toDouble() ?? 0.0;
+      final prevQty = (wacRow?['total_quantity'] as num?)?.toDouble() ?? 0.0;
+      final prevVal = (wacRow?['total_value'] as num?)?.toDouble() ?? 0.0;
+
+      returnId = await txn.insert('sale_returns', {
+        'return_number': returnNumber,
+        'customer_id': customerId,
+        'customer_name': cust.first['name'],
+        'hub_id': hubId,
+        'return_date': date,
+        'total_amount': totalAmount,
+        'refund_cash': refundCash ? 1 : 0,
+        'paid_amount': refundCash ? totalAmount : 0.0,
+        'cash_account_id': accountId,
+        'notes': notes,
+        'created_by': null,
+        'created_at': now,
+      });
+
+      await txn.insert('sale_return_lines', {
+        'return_id': returnId,
+        'product_id': productId,
+        'quantity': quantity,
+        'unit_price': unitPrice,
+        'wac_at_return': wacAtReturn,
+        'line_total': totalAmount,
+      });
+
+      final currentQty = await _db.getHubStock(hubId, productId, txn);
+      await _db.upsertHubStock(txn, hubId, productId, currentQty + quantity);
+
+      final newQty = prevQty + quantity;
+      final newVal = double.parse((prevVal + quantity * wacAtReturn).toStringAsFixed(2));
+      await _db.updateProductWac(txn, productId, wacAtReturn, newQty, newVal);
+
+      await txn.insert('inventory_movements', {
+        'movement_ref': _ref('SRT'),
+        'movement_type': 'sale_return_in',
+        'product_id': productId,
+        'source_hub_id': null,
+        'dest_hub_id': hubId,
+        'quantity': quantity,
+        'wac_at_movement': wacAtReturn,
+        'value_moved': quantity * wacAtReturn,
+        'related_doc_id': returnId,
+        'related_doc_type': 'sale_return',
+        'posted_date': date,
+        'posted_by': null,
+        'node_id': 'A',
+        'sync_status': 'local',
+        'created_at': now,
+      });
+
+      await txn.rawUpdate(
+        'UPDATE customers SET tomato_amount = COALESCE(tomato_amount, 0) - ?, '
+        'paid_amount = COALESCE(paid_amount, 0) - ? WHERE id = ?',
+        [totalAmount, refundCash ? totalAmount : 0.0, customerId],
+      );
+    });
+
+    if (refundCash) {
+      await _treasuryRow(
+        type: 'sale_return_refund',
+        amount: -totalAmount,
+        date: date,
+        accountId: accountId,
+        relatedId: returnId,
+        relatedType: 'sale_return',
+        notes: 'استرداد نقدي لمرتجع مبيعات $returnNumber',
+      );
+    }
+
+    _changed();
+    return returnId;
+  }
+
+  Future<int> addHub({
+    required String name,
+    String hubType = 'warehouse',
+    String? description,
+  }) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) throw const OperationException('اكتب اسم المخزن');
+    final dup = await _db.query(
+      'SELECT id FROM hubs WHERE is_active = 1 AND TRIM(name) = ?',
+      [trimmed],
+    );
+    if (dup.isNotEmpty) throw const OperationException('يوجد مخزن بنفس الاسم');
+    final id = await _db.insert('hubs', {
+      'name': trimmed,
+      'hub_type': hubType,
+      'description': description,
+      'is_active': 1,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  Future<void> transferStock({
+    required int sourceHubId,
+    required int destHubId,
+    required int productId,
+    required double quantity,
+    required String date,
+    String? notes,
+  }) async {
+    _checkDate(date);
+    _checkPositive(quantity, 'الكمية');
+    await _checkHub(sourceHubId);
+    await _checkHub(destHubId);
+    if (sourceHubId == destHubId) {
+      throw const OperationException('اختر مخزنين مختلفين');
+    }
+    final available = await _db.getHubStock(sourceHubId, productId);
+    if (available + 0.0001 < quantity) {
+      throw OperationException('الكمية غير متوفرة في المخزن المصدر. المتاح: ${Fmt0.q(available)}');
+    }
+    await _inventory.postTransfer(
+      sourceHubId: sourceHubId,
+      destHubId: destHubId,
+      productId: productId,
+      quantity: quantity,
+      transferDate: date,
+      createdBy: null,
+      notes: notes,
+    );
+    _changed();
   }
 
   /// Customer pays part of the credit: reduces the balance and settles the

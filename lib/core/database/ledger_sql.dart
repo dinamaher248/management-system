@@ -10,6 +10,8 @@
 ///   supplier_payment  supplier_payments
 ///   sale              invoices (cash = the treasury row written at sale time,
 ///                     so later collections are not counted twice)
+///   sale_return       sale_returns (cash = negative refund row in
+///                     treasury_transactions when refund_cash = 1)
 ///   collection        payments of type 'collect'
 ///   expense           expenses
 ///   transfer_out/in   cash_transfers (two rows; their sum is zero)
@@ -35,6 +37,13 @@ SELECT 'sale', i.id, substr(i.date, 1, 10), i.invoice_number,
        COALESCE(i.cash_account_id, 1), i.created_at
 FROM invoices i
 WHERE COALESCE(i.status, '') != 'cancelled'
+UNION ALL
+SELECT 'sale_return', sr.id, substr(sr.return_date, 1, 10), sr.return_number,
+       COALESCE(sr.customer_name, ''), sr.total_amount,
+       COALESCE((SELECT SUM(t.amount) FROM treasury_transactions t
+                 WHERE t.related_type = 'sale_return' AND t.related_id = sr.id), 0),
+       COALESCE(sr.cash_account_id, 1), sr.created_at
+FROM sale_returns sr
 UNION ALL
 SELECT 'collection', p.id, substr(COALESCE(p.date, p.created_at), 1, 10),
        p.payment_number, COALESCE(c.name, ''), p.amount, p.amount,
