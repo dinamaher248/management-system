@@ -3,6 +3,15 @@
 double _d(Object? v) => (v as num?)?.toDouble() ?? 0.0;
 String _s(Object? v) => v?.toString() ?? '';
 
+/// True when an ISO date (yyyy-mm-dd...) falls inside a filter range.
+/// A null bound is open: only the bounds the user set are applied.
+bool inIsoRange(String date, {String? from, String? to}) {
+  final day = date.length >= 10 ? date.substring(0, 10) : date;
+  if (from != null && day.compareTo(from) < 0) return false;
+  if (to != null && day.compareTo(to) > 0) return false;
+  return true;
+}
+
 class OptionItem {
   const OptionItem(this.id, this.name);
   final int id;
@@ -89,6 +98,8 @@ class PurchaseRow {
     required this.items,
     required this.total,
     required this.paid,
+    this.supplierId,
+    this.productIds = const [],
   });
 
   factory PurchaseRow.fromMap(Map<String, Object?> m) => PurchaseRow(
@@ -99,6 +110,8 @@ class PurchaseRow {
         items: _s(m['items']),
         total: _d(m['total_amount']),
         paid: _d(m['paid_amount']),
+        supplierId: m['supplier_id'] as int?,
+        productIds: _ids(m['product_ids']),
       );
 
   final int id;
@@ -108,7 +121,23 @@ class PurchaseRow {
   final String items;
   final double total;
   final double paid;
+  final int? supplierId;
+
+  /// The products on the invoice, so the page can filter by item.
+  final List<int> productIds;
   double get remaining => total - paid;
+}
+
+/// Parses GROUP_CONCAT of ids ("3,7,7") into a distinct list.
+List<int> _ids(Object? v) {
+  final text = _s(v).trim();
+  if (text.isEmpty) return const [];
+  final out = <int>{};
+  for (final part in text.split(',')) {
+    final id = int.tryParse(part.trim());
+    if (id != null) out.add(id);
+  }
+  return out.toList();
 }
 
 class PurchasesPageData {
@@ -155,6 +184,8 @@ class SaleRow {
     required this.paid,
     required this.remaining,
     this.paymentMethod,
+    this.repId,
+    this.repName = '',
   });
 
   factory SaleRow.fromMap(Map<String, Object?> m) => SaleRow(
@@ -170,6 +201,8 @@ class SaleRow {
         paid: _d(m['paid_amount']),
         remaining: _d(m['remaining_amount']),
         paymentMethod: m['payment_method']?.toString(),
+        repId: m['rep_id'] as int?,
+        repName: _s(m['rep_name']),
       );
 
   final int id;
@@ -184,6 +217,10 @@ class SaleRow {
   final double paid;
   final double remaining;
   final String? paymentMethod;
+
+  /// The sales rep (المندوب) the invoice belongs to, when one was picked.
+  final int? repId;
+  final String repName;
 
   bool get isCash => remaining <= 0.0001;
 
@@ -278,6 +315,7 @@ class SalesPageData {
     this.accounts = const [],
     this.hubs = const [],
     this.returns = const [],
+    this.reps = const [],
   });
   final List<SaleRow> sales;
   final List<CustomerRow> customers;
@@ -285,6 +323,9 @@ class SalesPageData {
   final List<OptionItem> accounts;
   final List<OptionItem> hubs;
   final List<SaleReturnRow> returns;
+
+  /// تيم: the reps a new invoice can be assigned to.
+  final List<OptionItem> reps;
 
   double get totalReturns => returns.fold(0, (s, r) => s + r.totalAmount);
   double get totalSales => sales.fold<double>(0, (s, x) => s + x.amount) - totalReturns;
@@ -602,6 +643,7 @@ class InvoiceRow {
     required this.items,
     required this.total,
     required this.paid,
+    this.repName = '',
   });
 
   factory InvoiceRow.sale(SaleRow s) => InvoiceRow(
@@ -613,6 +655,7 @@ class InvoiceRow {
         items: '${s.productName} × ${_qtyText(s.quantity)} @ ${_qtyText(s.unitPrice)}',
         total: s.amount,
         paid: s.paid,
+        repName: s.repName,
       );
 
   factory InvoiceRow.purchase(PurchaseRow p) => InvoiceRow(
@@ -634,6 +677,9 @@ class InvoiceRow {
   final String items;
   final double total;
   final double paid;
+
+  /// المندوب on a sale invoice; empty for purchases.
+  final String repName;
 
   double get remaining => total - paid;
   String get kindLabel => isSale ? 'فاتورة بيع' : 'فاتورة شراء';
@@ -686,9 +732,59 @@ class AccountsPageData {
     required this.invoices,
     required this.customers,
     required this.suppliers,
+    this.reps = const [],
   });
 
   final List<InvoiceRow> invoices;
   final List<CustomerRow> customers;
   final List<SupplierRow> suppliers;
+
+  /// حسابات التيم: each rep with his sales.
+  final List<RepRow> reps;
+
+  double get repSalesTotal => reps.fold(0, (s, r) => s + r.totalSales);
+}
+
+// ── Sales reps (تيم المناديب) ─────────────────────────────────────
+
+/// A sales rep (مندوب) with his own sales, so the client can settle each one.
+class RepRow {
+  const RepRow({
+    required this.id,
+    required this.name,
+    required this.phone,
+    required this.invoiceCount,
+    required this.totalSales,
+    required this.totalPaid,
+    required this.totalRemaining,
+    required this.isActive,
+  });
+
+  factory RepRow.fromMap(Map<String, Object?> m) => RepRow(
+        id: m['id'] as int,
+        name: _s(m['name']),
+        phone: _s(m['phone']),
+        invoiceCount: (m['invoice_count'] as num?)?.toInt() ?? 0,
+        totalSales: _d(m['total_sales']),
+        totalPaid: _d(m['total_paid']),
+        totalRemaining: _d(m['total_remaining']),
+        isActive: ((m['is_active'] as num?)?.toInt() ?? 1) == 1,
+      );
+
+  final int id;
+  final String name;
+  final String phone;
+
+  /// عدد فواتير البيع المسجلة باسمه.
+  final int invoiceCount;
+  final double totalSales;
+
+  /// What was paid on his invoices.
+  final double totalPaid;
+
+  /// الآجل المتبقي على عملائه من فواتيره.
+  final double totalRemaining;
+  final bool isActive;
+
+  OptionItem get option => OptionItem(id, name);
 }

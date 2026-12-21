@@ -7,12 +7,21 @@ import '../../../../core/presentation/form_helpers.dart';
 import '../../../../core/services/operations_models.dart';
 import '../../../../core/services/operations_service.dart';
 
-/// فاتورة بيع: customer + product from the main warehouse.
+/// فاتورة بيع: customer + product from the main warehouse, and the rep
+/// (المندوب) the sale belongs to.
 class SaleForm extends StatefulWidget {
-  const SaleForm({super.key, required this.customers, required this.products});
+  const SaleForm({
+    super.key,
+    required this.customers,
+    required this.products,
+    this.reps = const [],
+  });
 
   final List<CustomerRow> customers;
   final List<StockRow> products;
+
+  /// تيم: the reps to choose from; empty hides the field.
+  final List<OptionItem> reps;
 
   @override
   State<SaleForm> createState() => _SaleFormState();
@@ -22,6 +31,9 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
   int? _customerId;
   int? _productId;
   int _accountId = 1;
+
+  /// 0 = بدون مندوب.
+  int _repId = 0;
   final _qty = TextEditingController();
   final _price = TextEditingController();
   final _paid = TextEditingController();
@@ -53,6 +65,7 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
           date: isoDate,
           notes: textOf(_notes),
           accountId: _accountId,
+          repId: _repId == 0 ? null : _repId,
         ),
       ),
       fields: [
@@ -103,7 +116,20 @@ class _SaleFormState extends State<SaleForm> with FormSaver {
           ),
           AccountField(value: _accountId, onChanged: (v) => setState(() => _accountId = v)),
         ),
-        AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
+        FieldPair(
+          AppDateField(value: date, onChanged: (d) => setState(() => date = d)),
+          widget.reps.isEmpty
+              ? const SizedBox.shrink()
+              : AppDropdownField<int>(
+                  label: 'المندوب',
+                  value: _repId,
+                  items: {
+                    0: 'بدون مندوب',
+                    for (final r in widget.reps) r.id: r.name,
+                  },
+                  onChanged: (v) => setState(() => _repId = v ?? 0),
+                ),
+        ),
         AppTextField(label: 'ملاحظات', controller: _notes),
       ],
     );

@@ -27,6 +27,13 @@ void main() {
   setUp(() async {
     db = DatabaseService();
     await db.initForTesting();
+    // The schema no longer seeds a customer; these tests use customer 1.
+    await OperationsService(
+      db,
+      InventoryService(db, WacService(db)),
+      TreasuryService(db),
+      ReportingService(db),
+    ).addCustomer(name: 'عميل افتتاحي');
     final wac = WacService(db);
     ops = OperationsService(
       db,

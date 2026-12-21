@@ -1,6 +1,9 @@
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:excel/excel.dart';
+import 'package:archive/archive.dart';
+import 'package:xml/xml.dart';
 
 /// One opening stock line read from the client's Excel sheet.
 class OpeningStockLine {
@@ -90,20 +93,124 @@ OpeningStockParse parseOpeningStockTable(List<List<String>> table) {
 }
 
 /// Reads the first sheet of an .xlsx file into text cells.
+///
+/// A small reader over the xlsx parts itself (shared strings + the first
+/// worksheet), so the app does not depend on a package that pins an old `xml`.
 List<List<String>> readExcelTable(Uint8List bytes) {
-  final book = Excel.decodeBytes(bytes);
-  if (book.tables.isEmpty) return const [];
-  final sheet = book.tables.values.first;
-  return [
-    for (final row in sheet.rows)
-      [for (final c in row) _cellText(c?.value)],
-  ];
+  final Archive archive;
+  try {
+    archive = ZipDecoder().decodeBytes(bytes);
+  } catch (_) {
+    throw const FormatException('الملف ليس ملف Excel بصيغة xlsx');
+  }
+
+  String? part(String name) {
+    for (final f in archive.files) {
+      if (f.name == name) {
+        return utf8.decode(f.content, allowMalformed: true);
+      }
+    }
+    return null;
+  }
+
+  final shared = <String>[];
+  final sharedXml = part('xl/sharedStrings.xml');
+  if (sharedXml != null) {
+    final doc = XmlDocument.parse(sharedXml);
+    for (final si in doc.findAllElements('si')) {
+      shared.add(si.findAllElements('t').map((e) => e.innerText).join());
+    }
+  }
+
+  final sheetPath = _firstSheetPath(archive, part) ?? 'xl/worksheets/sheet1.xml';
+  final sheetXml = part(sheetPath);
+  if (sheetXml == null) {
+    throw const FormatException('الملف لا يحتوي على ورقة بيانات');
+  }
+
+  final doc = XmlDocument.parse(sheetXml);
+  final rows = <List<String>>[];
+  for (final row in doc.findAllElements('row')) {
+    final cells = <int, String>{};
+    var next = 0;
+    for (final c in row.findElements('c')) {
+      final ref = c.getAttribute('r');
+      final col = ref == null ? next : _columnIndex(ref);
+      next = col + 1;
+      final type = c.getAttribute('t');
+      String value = '';
+      if (type == 'inlineStr') {
+        value = c.findAllElements('t').map((e) => e.innerText).join();
+      } else {
+        final v = c.findElements('v').toList();
+        final raw = v.isEmpty ? '' : v.first.innerText;
+        if (type == 's') {
+          final i = int.tryParse(raw);
+          if (i != null && i >= 0 && i < shared.length) value = shared[i];
+        } else {
+          value = raw;
+        }
+      }
+      cells[col] = value.trim();
+    }
+    if (cells.isEmpty) continue;
+    final width = cells.keys.reduce(math.max) + 1;
+    rows.add([for (var i = 0; i < width; i++) cells[i] ?? '']);
+  }
+  return rows;
 }
 
-String _cellText(Object? v) {
-  if (v == null) return '';
-  final t = v.toString().trim();
-  return t == 'null' ? '' : t;
+/// The path of the first sheet: from the workbook's sheet list and its rels,
+/// or the first worksheet part in the file.
+String? _firstSheetPath(Archive archive, String? Function(String) part) {
+  final workbook = part('xl/workbook.xml');
+  if (workbook != null) {
+    try {
+      final sheets = XmlDocument.parse(workbook).findAllElements('sheet').toList();
+      final sheet = sheets.isEmpty ? null : sheets.first;
+      final relId = sheet?.getAttribute('id', namespace: _officeRelsNs) ??
+          sheet?.getAttribute('r:id');
+      if (relId != null) {
+        final rels = part('xl/_rels/workbook.xml.rels');
+        if (rels != null) {
+          for (final rel in XmlDocument.parse(rels).findAllElements('Relationship')) {
+            if (rel.getAttribute('Id') == relId) {
+              final target = rel.getAttribute('Target');
+              if (target != null) {
+                return target.startsWith('/')
+                    ? target.substring(1)
+                    : 'xl/${target.replaceFirst('..', '')}'.replaceAll('//', '/');
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Fall through to the part name below.
+    }
+  }
+  for (final f in archive.files) {
+    if (RegExp(r'^xl/worksheets/sheet\d*\.xml$').hasMatch(f.name)) return f.name;
+  }
+  return null;
+}
+
+const _officeRelsNs =
+    'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+/// "AB12" -> 27 (zero-based column).
+int _columnIndex(String ref) {
+  var index = 0;
+  for (final code in ref.codeUnits) {
+    if (code >= 65 && code <= 90) {
+      index = index * 26 + (code - 64);
+    } else if (code >= 97 && code <= 122) {
+      index = index * 26 + (code - 96);
+    } else {
+      break;
+    }
+  }
+  return index - 1;
 }
 
 String _norm(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');

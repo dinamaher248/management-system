@@ -95,6 +95,17 @@ class DashboardCubit extends Cubit<DashboardState> {
       final expRows = await _db.query("SELECT COALESCE(SUM(amount), 0) as s FROM expenses");
       final totalExpenses = (expRows.first['s'] as num?)?.toDouble() ?? 0.0;
 
+      // 9b. Net profit: sales - cost of goods sold - expenses.
+      // Cost of goods comes from the frozen cost of every sold line.
+      final cogsRows = await _db.query('''
+        SELECT COALESCE(SUM(sl.quantity * sl.wac_at_sale), 0) as s
+        FROM sale_lines sl
+        JOIN invoices i ON i.id = sl.invoice_id
+        WHERE COALESCE(i.status, '') != 'cancelled'
+      ''');
+      final totalCogs = (cogsRows.first['s'] as num?)?.toDouble() ?? 0.0;
+      final netProfit = totalSalesAmount - totalCogs - totalExpenses;
+
       // 10. Today's Movements
       final todaySalesRows = await _db.query(
         "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE date = ? AND status != 'cancelled'",
@@ -183,6 +194,8 @@ class DashboardCubit extends Cubit<DashboardState> {
           totalCustomers: totalCustomers,
           totalSuppliers: totalSuppliers,
           totalExpenses: totalExpenses,
+          totalCogs: totalCogs,
+          netProfit: netProfit,
           todaySales: todaySales,
           todayPurchases: todayPurchases,
           todayCollected: todayCollected,

@@ -27,7 +27,7 @@ class DatabaseService {
         path ?? inMemoryDatabasePath,
         options: OpenDatabaseOptions(
           singleInstance: false,
-          version: 20,
+          version: 21,
           onCreate: (db, version) async {
             await db.execute('PRAGMA foreign_keys = ON');
             await _createSchema(db);
@@ -36,6 +36,7 @@ class DatabaseService {
             await db.execute('PRAGMA foreign_keys = ON');
             await _ensureProductsMinStockAlert(db);
             await ensureCashAccountsSchema(db);
+            await ensureSalesRepsSchema(db);
           },
         ),
       );
@@ -49,7 +50,7 @@ class DatabaseService {
     _db = await _dbFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 20,
+        version: 21,
         onCreate: (db, version) async {
           await db.execute('PRAGMA foreign_keys = ON');
           await _createSchema(db);
@@ -294,6 +295,10 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           if (oldVersion < 20) {
             await _migrateToV20(db);
           }
+          // ── v21: sales reps (تيم) ──────────────────────────────────────
+          if (oldVersion < 21) {
+            await _migrateToV21(db);
+          }
         },
 
         onOpen: (db) async {
@@ -358,6 +363,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           await _ensureV17Tables(db);
           await _ensureProductsMinStockAlert(db);
           await ensureCashAccountsSchema(db);
+          await ensureSalesRepsSchema(db);
         },
       ),
     );
@@ -461,6 +467,7 @@ CREATE TABLE customers (
       product_id INTEGER,
       hub_id INTEGER,
       payment_method TEXT,
+      rep_id INTEGER,
       FOREIGN KEY(customer_id) REFERENCES customers(id) ON DELETE SET NULL
     )''');
 
@@ -1384,6 +1391,30 @@ CREATE TABLE IF NOT EXISTS cash_transfers (
   /// v20: customer sale returns tables.
   Future<void> _migrateToV20(Database db) async {
     await _createSaleReturnsSchema(db);
+  }
+
+  /// v21: sales reps (تيم المناديب) and the rep on each sale invoice.
+  /// Additive only: the new table and one nullable column, so existing data
+  /// and older backup files keep working.
+  Future<void> _migrateToV21(Database db) async {
+    await ensureSalesRepsSchema(db);
+  }
+
+  /// Called on every DB open — the reps table and the invoice column, safe on
+  /// any schema version.
+  Future<void> ensureSalesRepsSchema(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS sales_reps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  phone TEXT,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+)''');
+    final cols = await db.rawQuery('PRAGMA table_info(invoices)');
+    if (cols.isNotEmpty && !cols.any((c) => c['name'] == 'rep_id')) {
+      await db.execute('ALTER TABLE invoices ADD COLUMN rep_id INTEGER');
+    }
   }
 
   /// Puts each product's total stock in the main warehouse (hub 1).

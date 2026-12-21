@@ -74,6 +74,12 @@ class DashboardLoaded extends DashboardState {
   final int totalSuppliers;
   final double totalExpenses;
 
+  /// تكلفة البضاعة المباعة, from the frozen cost of every sold line.
+  final double totalCogs;
+
+  /// صافي الربح = المبيعات - تكلفة البضاعة المباعة - المصروفات.
+  final double netProfit;
+
   final double todaySales;
   final double todayPurchases;
   final double todayCollected;
@@ -95,7 +101,6 @@ class DashboardLoaded extends DashboardState {
   final double currentMonthExpenses;
   final List<MonthlyReport> monthlyReports;
 
-  double get netProfit => totalSalesAmount - totalExpenses;
   double get todayProfit => todaySales - todayExpenses;
   double get outstandingDebtThisMonth =>
       currentMonthSales - currentMonthCollected;
@@ -119,6 +124,8 @@ class DashboardLoaded extends DashboardState {
     required this.totalCustomers,
     required this.totalSuppliers,
     this.totalExpenses = 0.0,
+    this.totalCogs = 0.0,
+    this.netProfit = 0.0,
     this.todaySales = 0.0,
     this.todayPurchases = 0.0,
     this.todayCollected = 0.0,
@@ -156,6 +163,8 @@ class DashboardLoaded extends DashboardState {
         totalCustomers,
         totalSuppliers,
         totalExpenses,
+        totalCogs,
+        netProfit,
         monthlyReports.length,
       ];
 }

@@ -50,6 +50,119 @@ class NumberCardsRow extends StatelessWidget {
   }
 }
 
+/// Frame for a page that scrolls as one piece: [content] (title, cards, tabs,
+/// filters) first, then the table's slivers — see `SliverTable`. The whole page
+/// scrolls, so a table shows all of its rows instead of a small inner box.
+class ScrollingPageBody extends StatefulWidget {
+  const ScrollingPageBody({
+    super.key,
+    required this.content,
+    this.tableSlivers = const [],
+  });
+
+  final Widget content;
+  final List<Widget> tableSlivers;
+
+  @override
+  State<ScrollingPageBody> createState() => _ScrollingPageBodyState();
+}
+
+class _ScrollingPageBodyState extends State<ScrollingPageBody> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scrollbar(
+      controller: _controller,
+      thumbVisibility: true,
+      trackVisibility: true,
+      child: CustomScrollView(
+        controller: _controller,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppTokens.s3,
+              AppTokens.s3,
+              AppTokens.s3,
+              AppTokens.s2,
+            ),
+            sliver: SliverToBoxAdapter(child: widget.content),
+          ),
+          if (widget.tableSlivers.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(
+                AppTokens.s3,
+                0,
+                AppTokens.s3,
+                AppTokens.s3,
+              ),
+              sliver: SliverMainAxisGroup(slivers: widget.tableSlivers),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tabs for a page that scrolls as a whole: [TabBarView] needs a bounded
+/// height, so the selected tab's content is built by the page itself.
+class SegmentedTabs extends StatelessWidget {
+  const SegmentedTabs({
+    super.key,
+    required this.tabs,
+    required this.index,
+    required this.onChanged,
+  });
+
+  final List<String> tabs;
+  final int index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < tabs.length; i++)
+              InkWell(
+                onTap: () => onChanged(i),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.s2,
+                    vertical: AppTokens.s1,
+                  ),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: i == index ? AppTokens.primary : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    tabs[i],
+                    style: i == index
+                        ? AppType.bodyBold.copyWith(color: AppTokens.primary)
+                        : AppType.body.copyWith(color: AppTokens.textSecondary),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Simple tab bar styled for the design system.
 class PageTabs extends StatelessWidget {
   const PageTabs({super.key, required this.tabs});

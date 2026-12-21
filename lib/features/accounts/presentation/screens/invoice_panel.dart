@@ -29,6 +29,10 @@ class InvoicePanel extends StatelessWidget {
             Text('${inv.isSale ? 'العميل' : 'المورد'}: ${inv.party}', style: AppType.subtitle),
             const SizedBox(height: AppTokens.s1),
             Text('التاريخ: ${AppConfig.displayDate(inv.date)}', style: AppType.body),
+            if (inv.repName.isNotEmpty) ...[
+              const SizedBox(height: AppTokens.s1),
+              Text('المندوب: ${inv.repName}', style: AppType.body),
+            ],
             const SizedBox(height: AppTokens.s2),
             Text(inv.items, style: AppType.body),
             const SizedBox(height: AppTokens.s3),

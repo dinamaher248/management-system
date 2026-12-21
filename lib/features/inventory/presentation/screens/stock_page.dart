@@ -21,39 +21,41 @@ class StockPage extends StatelessWidget {
     return BlocProvider(
       create: (_) => PageDataCubit<StockPageData>(ops.stockPage, ops.changes)..load(),
       child: PageBody<StockPageData>(
-        builder: (context, data) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            PageHeader(
-              title: 'المخزون',
-              addLabel: '+ صنف',
-              onAdd: () => openForm(context, const ProductForm()),
-              secondaryActions: [
-                SecondaryButton(
-                  label: 'أرصدة افتتاحية / Excel',
-                  onPressed: () => openPanel(context, OpeningBalancesPanel(products: data.items)),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppTokens.s1),
-            Text('كل الأصناف في المخزن الرئيسي', style: AppType.secondary),
-            const SizedBox(height: AppTokens.s2),
-            NumberCardsRow(cards: [
-              NumberCard(title: 'عدد الأصناف', value: Fmt.qty(data.items.length)),
-              NumberCard(title: 'إجمالي الكمية', value: Fmt.qty(data.totalQuantity)),
-              NumberCard(title: 'قيمة المخزون', value: Fmt.money(data.totalValue)),
-              NumberCard(
-                title: 'أصناف تحت الحد',
-                value: Fmt.qty(data.lowCount),
-                valueColor: data.lowCount > 0 ? AppTokens.secondary : null,
+        builder: (context, data) => ScrollingPageBody(
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PageHeader(
+                title: 'المخزون',
+                addLabel: '+ صنف',
+                onAdd: () => openForm(context, const ProductForm()),
+                secondaryActions: [
+                  SecondaryButton(
+                    label: 'أرصدة افتتاحية / Excel',
+                    onPressed: () => openPanel(context, OpeningBalancesPanel(products: data.items)),
+                  ),
+                ],
               ),
-            ]),
-            const SizedBox(height: AppTokens.s2),
-            Expanded(
-              child: SimpleTable<StockRow>(
-                rows: data.items,
-                emptyText: 'لا توجد أصناف',
-                columns: [
+              const SizedBox(height: AppTokens.s1),
+              Text('كل الأصناف في المخزن الرئيسي', style: AppType.secondary),
+              const SizedBox(height: AppTokens.s2),
+              NumberCardsRow(cards: [
+                NumberCard(title: 'عدد الأصناف', value: Fmt.qty(data.items.length)),
+                NumberCard(title: 'إجمالي الكمية', value: Fmt.qty(data.totalQuantity)),
+                NumberCard(title: 'قيمة المخزون', value: Fmt.money(data.totalValue)),
+                NumberCard(
+                  title: 'أصناف تحت الحد',
+                  value: Fmt.qty(data.lowCount),
+                  valueColor: data.lowCount > 0 ? AppTokens.secondary : null,
+                ),
+              ]),
+            ],
+          ),
+          tableSlivers: [
+            SliverTable<StockRow>(
+              rows: data.items,
+              emptyText: 'لا توجد أصناف',
+              columns: [
                   TableColumnDef(title: 'الصنف', flex: 2, cell: (_, r) => Text(r.name)),
                   TableColumnDef(title: 'اللون', cell: (_, r) => Text(r.color)),
                   TableColumnDef(title: 'المقاس', cell: (_, r) => Text(r.size)),
@@ -97,8 +99,7 @@ class StockPage extends StatelessWidget {
                       ],
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
           ],
         ),

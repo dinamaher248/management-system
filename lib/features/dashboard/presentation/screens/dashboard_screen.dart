@@ -131,6 +131,17 @@ class DashboardScreen extends StatelessWidget {
                           childAspectRatio: 2.1,
                           children: [
                             _kpiCard(
+                              title: 'صافي الربح',
+                              value: currencyFmt.format(s.netProfit),
+                              icon: Icons.trending_up_rounded,
+                              color: s.netProfit >= 0
+                                  ? const Color(0xff15803D)
+                                  : const Color(0xffB91C1C),
+                              bgColor: s.netProfit >= 0
+                                  ? const Color(0xffDCFCE7)
+                                  : const Color(0xffFEE2E2),
+                            ),
+                            _kpiCard(
                               title: 'إجمالي المبيعات',
                               value: currencyFmt.format(s.totalSalesAmount),
                               icon: Icons.point_of_sale_rounded,

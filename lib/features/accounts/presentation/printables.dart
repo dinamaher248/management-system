@@ -18,6 +18,7 @@ class Printables {
         info: [
           '${inv.isSale ? 'العميل' : 'المورد'}: ${inv.party}',
           'التاريخ: ${_d(inv.date)}',
+          if (inv.repName.isNotEmpty) 'المندوب: ${inv.repName}',
         ],
         tables: [
           PrintTable(
@@ -32,6 +33,64 @@ class Printables {
           ),
         ],
       );
+
+  /// كشف مندوب: his invoices and his totals, so the client can settle him.
+  Future<void> repStatement(RepRow rep, List<SaleRow> sales) {
+    final total = sales.fold<double>(0, (s, r) => s + r.amount);
+    final paid = sales.fold<double>(0, (s, r) => s + r.paid);
+    final remaining = sales.fold<double>(0, (s, r) => s + r.remaining);
+    return _printer.printDocument(
+      title: 'كشف مندوب: ${rep.name}',
+      info: [
+        if (rep.phone.isNotEmpty) 'الهاتف: ${rep.phone}',
+        'عدد الفواتير: ${sales.length}',
+      ],
+      tables: [
+        PrintTable(
+          headers: const ['التاريخ', 'العميل', 'الصنف', 'الكمية', 'الإجمالي', 'المدفوع', 'المتبقي'],
+          rows: [
+            for (final r in sales)
+              [
+                _d(r.date),
+                r.customerName,
+                r.productName,
+                Fmt.qty(r.quantity),
+                Fmt.money(r.amount),
+                Fmt.money(r.paid),
+                Fmt.money(r.remaining),
+              ],
+          ],
+          totals: [
+            'إجمالي المبيعات: ${Fmt.money(total)}',
+            'المحصّل: ${Fmt.money(paid)}',
+            'الآجل المتبقي: ${Fmt.money(remaining)}',
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// حسابات التيم: every rep with his sales, for a quick review.
+  Future<void> repsReport(List<RepRow> reps) {
+    final total = reps.fold<double>(0, (s, r) => s + r.totalSales);
+    return _printer.printDocument(title: 'حسابات التيم (المناديب)', tables: [
+      PrintTable(
+        headers: const ['المندوب', 'الهاتف', 'عدد الفواتير', 'إجمالي المبيعات', 'المحصّل', 'الآجل'],
+        rows: [
+          for (final r in reps)
+            [
+              r.name,
+              r.phone,
+              Fmt.qty(r.invoiceCount),
+              Fmt.money(r.totalSales),
+              Fmt.money(r.totalPaid),
+              Fmt.money(r.totalRemaining),
+            ],
+        ],
+        totals: ['إجمالي مبيعات التيم: ${Fmt.money(total)}'],
+      ),
+    ]);
+  }
 
   Future<void> statement(AccountStatement st) {
     final balanceText = st.isCustomer

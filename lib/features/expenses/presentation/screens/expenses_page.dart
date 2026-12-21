@@ -13,103 +13,149 @@ import 'forms/expense_form.dart';
 import 'forms/transfer_form.dart';
 import 'forms/treasury_entry_form.dart';
 
-/// المصروفات — net profit at the top, expenses, and the treasury: the main
-/// operations page listing every transaction entered anywhere. The treasury
-/// is split into cash accounts (الخزنة، كل شخص معه عهدة، المحفظة) and its
-/// total is the sum of all of them.
-class ExpensesPage extends StatelessWidget {
+/// المصروفات — the treasury: the main operations page listing every
+/// transaction entered anywhere. The treasury is split into cash accounts
+/// (الخزنة، كل شخص معه عهدة، المحفظة) and its total is the sum of all of them.
+/// صافي الربح moved to the home page; the page scrolls as a whole so a full
+/// day of operations shows without a small inner scroll box.
+class ExpensesPage extends StatefulWidget {
   const ExpensesPage({super.key});
+
+  @override
+  State<ExpensesPage> createState() => _ExpensesPageState();
+}
+
+class _ExpensesPageState extends State<ExpensesPage> {
+  int _tab = 0;
+  int? _accountId;
+
+  static const _tabs = ['الخزينة اليومية', 'كل العمليات', 'المصروفات'];
 
   @override
   Widget build(BuildContext context) {
     final ops = di.sl<OperationsService>();
     return BlocProvider(
       create: (_) => PageDataCubit<ExpensesPageData>(ops.expensesPage, ops.changes)..load(),
-      child: DefaultTabController(
-        length: 3,
-        child: PageBody<ExpensesPageData>(
-          builder: (context, data) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              PageHeader(
-                title: 'المصروفات والخزينة',
-                addLabel: '+ مصروف',
-                onAdd: () => openForm(context, const ExpenseForm()),
-                secondaryActions: [
-                  SecondaryButton(
-                    label: 'إيداع / سحب',
-                    onPressed: () => openForm(context, const TreasuryEntryForm()),
-                  ),
-                  SecondaryButton(
-                    label: 'تحويل / عهدة',
-                    onPressed: () => openForm(context, const TransferForm()),
-                  ),
-                  SecondaryButton(
-                    label: '+ حساب',
-                    onPressed: () => openForm(context, const CashAccountForm()),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppTokens.s2),
-              NumberCardsRow(cards: [
-                NumberCard(
-                  title: 'صافي الربح',
-                  value: Fmt.money(data.netProfit),
-                  valueColor: data.netProfit >= 0 ? AppTokens.success : AppTokens.danger,
-                ),
-                NumberCard(title: 'المبيعات', value: Fmt.money(data.revenue)),
-                NumberCard(title: 'تكلفة البضاعة المباعة', value: Fmt.money(data.cogs)),
-                NumberCard(
-                  title: 'المصروفات',
-                  value: Fmt.money(data.totalExpenses),
-                  valueColor: AppTokens.danger,
-                ),
-                NumberCard(
-                  title: 'إجمالي الخزينة (كل الحسابات)',
-                  value: Fmt.money(data.cashBalance),
-                  valueColor: data.cashBalance >= 0 ? AppTokens.primary : AppTokens.danger,
-                ),
-              ]),
-              const SizedBox(height: AppTokens.s2),
-              const PageTabs(tabs: ['الخزينة اليومية', 'كل العمليات', 'المصروفات']),
-              const SizedBox(height: AppTokens.s2),
-              Expanded(
-                child: TabBarView(
-                  children: [
-                    _TreasuryTab(data: data),
-                    _LedgerTable(rows: data.ledger),
-                    _ExpensesTable(rows: data.expenses),
+      child: PageBody<ExpensesPageData>(
+        builder: (context, data) {
+          if (_accountId != null && !data.accounts.any((a) => a.id == _accountId)) {
+            _accountId = null;
+          }
+          return ScrollingPageBody(
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                PageHeader(
+                  title: 'المصروفات والخزينة',
+                  addLabel: '+ مصروف',
+                  onAdd: () => openForm(context, const ExpenseForm()),
+                  secondaryActions: [
+                    SecondaryButton(
+                      label: 'إيداع / سحب',
+                      onPressed: () => openForm(context, const TreasuryEntryForm()),
+                    ),
+                    SecondaryButton(
+                      label: 'تحويل / عهدة',
+                      onPressed: () => openForm(context, const TransferForm()),
+                    ),
+                    SecondaryButton(
+                      label: '+ حساب',
+                      onPressed: () => openForm(context, const CashAccountForm()),
+                    ),
                   ],
                 ),
-              ),
-            ],
-          ),
-        ),
+                const SizedBox(height: AppTokens.s2),
+                SegmentedTabs(
+                  tabs: _tabs,
+                  index: _tab,
+                  onChanged: (i) => setState(() => _tab = i),
+                ),
+                if (_tab == 0) ...[
+                  const SizedBox(height: AppTokens.s2),
+                  Wrap(
+                    spacing: AppTokens.s1,
+                    runSpacing: AppTokens.s1,
+                    children: [
+                      _AccountChip(
+                        name: 'الكل',
+                        subtitle: 'إجمالي الخزينة',
+                        balance: data.cashBalance,
+                        selected: _accountId == null,
+                        onTap: () => setState(() => _accountId = null),
+                      ),
+                      for (final a in data.accounts)
+                        _AccountChip(
+                          name: a.name,
+                          subtitle: a.kindLabel,
+                          balance: a.balance,
+                          selected: _accountId == a.id,
+                          onTap: () => setState(() => _accountId = a.id),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+            tableSlivers: switch (_tab) {
+              0 => _treasurySlivers(data),
+              1 => [
+                  SliverTable<LedgerRow>(
+                    rows: data.ledger,
+                    emptyText: 'لا توجد عمليات',
+                    columns: [
+                      TableColumnDef(
+                        title: 'التاريخ',
+                        cell: (_, r) => Text(AppConfig.displayDate(r.date)),
+                      ),
+                      TableColumnDef(
+                        title: 'النوع',
+                        cell: (_, r) => Text(r.kindLabel, style: AppType.bodyBold),
+                      ),
+                      TableColumnDef(
+                        title: 'الطرف / البيان',
+                        flex: 2,
+                        cell: (_, r) => Text(r.party),
+                      ),
+                      TableColumnDef(title: 'الحساب', cell: (_, r) => Text(r.accountName)),
+                      TableColumnDef(title: 'القيمة', cell: (_, r) => Text(Fmt.money(r.total))),
+                      TableColumnDef(
+                        title: 'حركة الخزينة',
+                        cell: (_, r) => _CashText(cash: r.cash),
+                      ),
+                    ],
+                  ),
+                ],
+              _ => [
+                  SliverTable<ExpenseRow>(
+                    rows: data.expenses,
+                    emptyText: 'لا توجد مصروفات',
+                    columns: [
+                      TableColumnDef(
+                        title: 'التاريخ',
+                        cell: (_, r) => Text(AppConfig.displayDate(r.date)),
+                      ),
+                      TableColumnDef(title: 'البند', cell: (_, r) => Text(r.category)),
+                      TableColumnDef(title: 'الوصف', flex: 2, cell: (_, r) => Text(r.description)),
+                      TableColumnDef(
+                        title: 'المبلغ',
+                        cell: (_, r) => Text(
+                          Fmt.money(r.amount),
+                          style: AppType.bodyBold.copyWith(color: AppTokens.danger),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+            },
+          );
+        },
       ),
     );
   }
-}
 
-/// The client's daily sheet: account balances on top (tap one to see only
-/// it), then every cash movement with وارد / منصرف / الرصيد and a closing
-/// line (تقفيل يوم) per day. Newest day first.
-class _TreasuryTab extends StatefulWidget {
-  const _TreasuryTab({required this.data});
-  final ExpensesPageData data;
-
-  @override
-  State<_TreasuryTab> createState() => _TreasuryTabState();
-}
-
-class _TreasuryTabState extends State<_TreasuryTab> {
-  int? _accountId;
-
-  @override
-  Widget build(BuildContext context) {
-    final data = widget.data;
-    if (_accountId != null && !data.accounts.any((a) => a.id == _accountId)) {
-      _accountId = null;
-    }
+  /// The client's daily sheet: every cash movement with وارد / منصرف / الرصيد
+  /// and a closing line (تقفيل يوم) per day, newest day first.
+  List<Widget> _treasurySlivers(ExpensesPageData data) {
     final lines = buildTreasuryLines(data.ledger, accountId: _accountId);
     final days = <List<TreasuryLine>>[];
     for (final l in lines) {
@@ -118,63 +164,45 @@ class _TreasuryTabState extends State<_TreasuryTab> {
     }
     final rows = [for (final d in days.reversed) ...d];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: AppTokens.s1,
-          runSpacing: AppTokens.s1,
-          children: [
-            _AccountChip(
-              name: 'الكل',
-              subtitle: 'إجمالي الخزينة',
-              balance: data.cashBalance,
-              selected: _accountId == null,
-              onTap: () => setState(() => _accountId = null),
-            ),
-            for (final a in data.accounts)
-              _AccountChip(
-                name: a.name,
-                subtitle: a.kindLabel,
-                balance: a.balance,
-                selected: _accountId == a.id,
-                onTap: () => setState(() => _accountId = a.id),
-              ),
-          ],
-        ),
-        const SizedBox(height: AppTokens.s2),
-        Expanded(
-          child: SimpleTable<TreasuryLine>(
-            rows: rows,
-            emptyText: 'لا توجد حركة نقدية',
-            columns: [
-              TableColumnDef(title: 'التاريخ', cell: (_, r) => _cell(r, r.isClosing ? '' : AppConfig.displayDate(r.date))),
-              TableColumnDef(
-                title: 'البيان',
-                flex: 2,
-                minWidth: 170,
-                cell: (_, r) => _cell(r, r.isClosing ? 'تقفيل يوم ${AppConfig.displayDate(r.date)}' : r.label),
-              ),
-              TableColumnDef(title: 'الطرف', flex: 2, minWidth: 140, cell: (_, r) => _cell(r, r.party)),
-              if (_accountId == null)
-                TableColumnDef(title: 'الحساب', cell: (_, r) => _cell(r, r.accountName)),
-              TableColumnDef(
-                title: 'وارد',
-                cell: (_, r) => _cell(r, r.inAmount > 0 ? Fmt.money(r.inAmount) : '', color: AppTokens.success),
-              ),
-              TableColumnDef(
-                title: 'منصرف',
-                cell: (_, r) => _cell(r, r.outAmount > 0 ? Fmt.money(r.outAmount) : '', color: AppTokens.danger),
-              ),
-              TableColumnDef(
-                title: 'الرصيد',
-                cell: (_, r) => _cell(r, Fmt.money(r.balance), bold: true),
-              ),
-            ],
+    return [
+      SliverTable<TreasuryLine>(
+        rows: rows,
+        emptyText: 'لا توجد حركة نقدية',
+        columns: [
+          TableColumnDef(
+            title: 'التاريخ',
+            cell: (_, r) => _cell(r, r.isClosing ? '' : AppConfig.displayDate(r.date)),
           ),
-        ),
-      ],
-    );
+          TableColumnDef(
+            title: 'البيان',
+            flex: 2,
+            cell: (_, r) =>
+                _cell(r, r.isClosing ? 'تقفيل يوم ${AppConfig.displayDate(r.date)}' : r.label),
+          ),
+          TableColumnDef(
+            title: 'الطرف',
+            flex: 2,
+            cell: (_, r) => _cell(r, r.party),
+          ),
+          if (_accountId == null)
+            TableColumnDef(title: 'الحساب', cell: (_, r) => _cell(r, r.accountName)),
+          TableColumnDef(
+            title: 'وارد',
+            cell: (_, r) =>
+                _cell(r, r.inAmount > 0 ? Fmt.money(r.inAmount) : '', color: AppTokens.success),
+          ),
+          TableColumnDef(
+            title: 'منصرف',
+            cell: (_, r) =>
+                _cell(r, r.outAmount > 0 ? Fmt.money(r.outAmount) : '', color: AppTokens.danger),
+          ),
+          TableColumnDef(
+            title: 'الرصيد',
+            cell: (_, r) => _cell(r, Fmt.money(r.balance), bold: true),
+          ),
+        ],
+      ),
+    ];
   }
 
   Widget _cell(TreasuryLine r, String text, {Color? color, bool bold = false}) {
@@ -239,28 +267,6 @@ class _AccountChip extends StatelessWidget {
   }
 }
 
-/// كل العمليات: every operation, including pure credit (آجل).
-class _LedgerTable extends StatelessWidget {
-  const _LedgerTable({required this.rows});
-  final List<LedgerRow> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    return SimpleTable<LedgerRow>(
-      rows: rows,
-      emptyText: 'لا توجد عمليات',
-      columns: [
-        TableColumnDef(title: 'التاريخ', cell: (_, r) => Text(AppConfig.displayDate(r.date))),
-        TableColumnDef(title: 'النوع', cell: (_, r) => Text(r.kindLabel, style: AppType.bodyBold)),
-        TableColumnDef(title: 'الطرف / البيان', flex: 2, minWidth: 160, cell: (_, r) => Text(r.party)),
-        TableColumnDef(title: 'الحساب', cell: (_, r) => Text(r.accountName)),
-        TableColumnDef(title: 'القيمة', cell: (_, r) => Text(Fmt.money(r.total))),
-        TableColumnDef(title: 'حركة الخزينة', cell: (_, r) => _CashText(cash: r.cash)),
-      ],
-    );
-  }
-}
-
 /// In: green +. Out: red −. Credit only (no cash moved): آجل.
 class _CashText extends StatelessWidget {
   const _CashText({required this.cash});
@@ -273,31 +279,6 @@ class _CashText extends StatelessWidget {
     return Text(
       '${isIn ? '+' : '−'} ${Fmt.money(cash.abs())}',
       style: AppType.bodyBold.copyWith(color: isIn ? AppTokens.success : AppTokens.danger),
-    );
-  }
-}
-
-class _ExpensesTable extends StatelessWidget {
-  const _ExpensesTable({required this.rows});
-  final List<ExpenseRow> rows;
-
-  @override
-  Widget build(BuildContext context) {
-    return SimpleTable<ExpenseRow>(
-      rows: rows,
-      emptyText: 'لا توجد مصروفات',
-      columns: [
-        TableColumnDef(title: 'التاريخ', cell: (_, r) => Text(AppConfig.displayDate(r.date))),
-        TableColumnDef(title: 'البند', cell: (_, r) => Text(r.category)),
-        TableColumnDef(title: 'الوصف', flex: 2, cell: (_, r) => Text(r.description)),
-        TableColumnDef(
-          title: 'المبلغ',
-          cell: (_, r) => Text(
-            Fmt.money(r.amount),
-            style: AppType.bodyBold.copyWith(color: AppTokens.danger),
-          ),
-        ),
-      ],
     );
   }
 }

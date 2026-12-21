@@ -146,7 +146,9 @@ class OperationsService {
       SELECT pd.*, COALESCE(s.name, '') AS supplier_name,
         COALESCE((SELECT GROUP_CONCAT(${_labelSql('p')} || ' × ' || pl.quantity, '، ')
                   FROM purchase_lines pl JOIN products p ON p.id = pl.product_id
-                  WHERE pl.purchase_id = pd.id), '') AS items
+                  WHERE pl.purchase_id = pd.id), '') AS items,
+        (SELECT GROUP_CONCAT(pl2.product_id) FROM purchase_lines pl2
+                  WHERE pl2.purchase_id = pd.id) AS product_ids
       FROM purchase_documents pd
       LEFT JOIN suppliers s ON s.id = pd.supplier_id
       ORDER BY pd.purchase_date DESC, pd.id DESC
@@ -170,9 +172,11 @@ class OperationsService {
   }
 
   static final _salesSelect = '''
-    SELECT i.*, COALESCE(${_labelSql('p')}, i.transaction_type) AS product_name
+    SELECT i.*, COALESCE(${_labelSql('p')}, i.transaction_type) AS product_name,
+      COALESCE(r.name, '') AS rep_name
     FROM invoices i
     LEFT JOIN products p ON p.id = i.product_id
+    LEFT JOIN sales_reps r ON r.id = i.rep_id
   ''';
 
   Future<List<SaleRow>> sales() async {
@@ -206,6 +210,7 @@ class OperationsService {
         accounts: await accountOptions(),
         hubs: await hubs(),
         returns: await saleReturns(),
+        reps: await repOptions(),
       );
 
   Future<CustomerCardData> customerCard(int customerId) async {
@@ -301,6 +306,7 @@ class OperationsService {
         invoices: await invoices(),
         customers: await customers(),
         suppliers: await suppliers(),
+        reps: await reps(),
       );
 
   static AccountStatement _statement({
@@ -480,6 +486,95 @@ class OperationsService {
   // Writes
   // ════════════════════════════════════════════════════════════════
 
+  // ── تيم المناديب ────────────────────────────────────────────────
+
+  Future<void> _checkRep(int repId) async {
+    final r = await _db.query(
+      'SELECT id FROM sales_reps WHERE id = ? AND is_active = 1',
+      [repId],
+    );
+    if (r.isEmpty) throw const OperationException('اختر المندوب');
+  }
+
+  /// Every rep with his own sales totals, newest activity first.
+  Future<List<RepRow>> reps() async {
+    final rows = await _db.query('''
+      SELECT r.id, r.name, r.phone, r.is_active,
+        COALESCE((SELECT COUNT(*) FROM invoices i
+                  WHERE i.rep_id = r.id AND COALESCE(i.status, '') != 'cancelled'), 0)
+          AS invoice_count,
+        COALESCE((SELECT SUM(i.amount) FROM invoices i
+                  WHERE i.rep_id = r.id AND COALESCE(i.status, '') != 'cancelled'), 0)
+          AS total_sales,
+        COALESCE((SELECT SUM(i.paid_amount) FROM invoices i
+                  WHERE i.rep_id = r.id AND COALESCE(i.status, '') != 'cancelled'), 0)
+          AS total_paid,
+        COALESCE((SELECT SUM(i.remaining_amount) FROM invoices i
+                  WHERE i.rep_id = r.id AND COALESCE(i.status, '') != 'cancelled'), 0)
+          AS total_remaining
+      FROM sales_reps r
+      ORDER BY r.is_active DESC, total_sales DESC, r.name
+    ''');
+    return rows.map(RepRow.fromMap).toList();
+  }
+
+  /// The reps that can be picked on a new invoice.
+  Future<List<OptionItem>> repOptions() async {
+    final rows = await _db.query(
+      'SELECT id, name FROM sales_reps WHERE is_active = 1 ORDER BY name',
+    );
+    return [for (final r in rows) OptionItem(r['id'] as int, r['name'].toString())];
+  }
+
+  Future<int> addRep({required String name, String? phone}) async {
+    final clean = name.trim();
+    if (clean.isEmpty) throw const OperationException('اكتب اسم المندوب');
+    final exists = await _db.query(
+      'SELECT id FROM sales_reps WHERE TRIM(name) = ? AND is_active = 1 LIMIT 1',
+      [clean],
+    );
+    if (exists.isNotEmpty) {
+      throw const OperationException('يوجد مندوب بنفس الاسم');
+    }
+    final id = await _db.insert('sales_reps', {
+      'name': clean,
+      'phone': phone,
+      'is_active': 1,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
+  Future<void> updateRep(int id, {required String name, String? phone}) async {
+    final clean = name.trim();
+    if (clean.isEmpty) throw const OperationException('اكتب اسم المندوب');
+    await _db.update(
+      'sales_reps',
+      {'name': clean, 'phone': phone},
+      'id = ?',
+      [id],
+    );
+    // The invoice keeps the rep id; its stored customer name is unaffected.
+    _changed();
+  }
+
+  /// Hides the rep from the pickers; his invoices stay as they are.
+  Future<void> archiveRep(int id) async {
+    await _db.update('sales_reps', {'is_active': 0}, 'id = ?', [id]);
+    _changed();
+  }
+
+  /// The invoices of one rep, for his statement (كشف المندوب).
+  Future<List<SaleRow>> repSales(int repId) async {
+    final rows = await _db.query(
+      "$_salesSelect WHERE i.rep_id = ? AND COALESCE(i.status, '') != 'cancelled' "
+      'ORDER BY i.date, i.id',
+      [repId],
+    );
+    return rows.map(SaleRow.fromMap).toList();
+  }
+
   Future<int> addSupplier({
     required String name,
     String? phone,
@@ -629,6 +724,7 @@ class OperationsService {
     int accountId = 1,
     int hubId = AppConfig.mainWarehouseId,
     String? paymentMethod,
+    int? repId,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
@@ -649,6 +745,7 @@ class OperationsService {
       "SELECT ${_labelSql('p')} AS name FROM products p WHERE p.id = ?",
       [productId],
     );
+    if (repId != null) await _checkRep(repId);
 
     final remaining = amount - paid;
     final number = _ref('INV');
@@ -671,6 +768,7 @@ class OperationsService {
       'product_id': productId,
       'hub_id': hubId,
       'cash_account_id': accountId,
+      'rep_id': repId,
       'created_at': _now(),
     });
     try {

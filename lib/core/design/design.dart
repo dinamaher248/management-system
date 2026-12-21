@@ -9,3 +9,5 @@ export 'widgets/simple_table.dart';
 export 'widgets/status_badge.dart';
 export 'widgets/date_field.dart';
 export 'widgets/page_body.dart';
+export 'widgets/scroll_table.dart';
+export 'widgets/filter_bar.dart';
