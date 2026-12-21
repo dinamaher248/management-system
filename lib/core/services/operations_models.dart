@@ -100,6 +100,7 @@ class PurchaseRow {
     required this.paid,
     this.supplierId,
     this.productIds = const [],
+    this.paymentMethod,
   });
 
   factory PurchaseRow.fromMap(Map<String, Object?> m) => PurchaseRow(
@@ -112,6 +113,7 @@ class PurchaseRow {
         paid: _d(m['paid_amount']),
         supplierId: m['supplier_id'] as int?,
         productIds: _ids(m['product_ids']),
+        paymentMethod: m['payment_method']?.toString(),
       );
 
   final int id;
@@ -125,7 +127,17 @@ class PurchaseRow {
 
   /// The products on the invoice, so the page can filter by item.
   final List<int> productIds;
+
+  /// كاش / تحويل / آجل, when the purchase was recorded with a method.
+  final String? paymentMethod;
+
   double get remaining => total - paid;
+  bool get isCash => remaining <= 0.0001;
+
+  String get paymentMethodLabel =>
+      (paymentMethod != null && paymentMethod!.trim().isNotEmpty)
+          ? paymentMethod!.trim()
+          : (isCash ? 'كاش' : 'آجل');
 }
 
 /// Parses GROUP_CONCAT of ids ("3,7,7") into a distinct list.
@@ -186,6 +198,10 @@ class SaleRow {
     this.paymentMethod,
     this.repId,
     this.repName = '',
+    this.hubId = 1,
+    this.productId,
+    this.returnedQuantity = 0,
+    this.returnedAmount = 0,
   });
 
   factory SaleRow.fromMap(Map<String, Object?> m) => SaleRow(
@@ -203,6 +219,10 @@ class SaleRow {
         paymentMethod: m['payment_method']?.toString(),
         repId: m['rep_id'] as int?,
         repName: _s(m['rep_name']),
+        hubId: (m['hub_id'] as int?) ?? 1,
+        productId: m['product_id'] as int?,
+        returnedQuantity: _d(m['returned_quantity']),
+        returnedAmount: _d(m['returned_amount']),
       );
 
   final int id;
@@ -221,6 +241,18 @@ class SaleRow {
   /// The sales rep (المندوب) the invoice belongs to, when one was picked.
   final int? repId;
   final String repName;
+
+  /// The hub the sale was taken from.
+  final int hubId;
+
+  /// The product sold, so a return can point back at this invoice.
+  final int? productId;
+
+  /// What was already returned from this invoice (مرتجع من عميل).
+  final double returnedQuantity;
+  final double returnedAmount;
+
+  bool get hasReturns => returnedQuantity > 0.0001;
 
   bool get isCash => remaining <= 0.0001;
 
@@ -244,6 +276,8 @@ class SaleReturnRow {
     required this.unitPrice,
     required this.totalAmount,
     required this.refundCash,
+    this.invoiceId,
+    this.invoiceNumber = '',
   });
 
   factory SaleReturnRow.fromMap(Map<String, Object?> m) => SaleReturnRow(
@@ -261,6 +295,8 @@ class SaleReturnRow {
         unitPrice: _d(m['unit_price']),
         totalAmount: _d(m['total_amount']),
         refundCash: ((m['refund_cash'] as num?)?.toInt() ?? 0) == 1,
+        invoiceId: m['invoice_id'] as int?,
+        invoiceNumber: _s(m['invoice_number']),
       );
 
   final int id;
@@ -275,6 +311,10 @@ class SaleReturnRow {
   final double unitPrice;
   final double totalAmount;
   final bool refundCash;
+
+  /// The sale invoice the return came from, when one was picked.
+  final int? invoiceId;
+  final String invoiceNumber;
 }
 
 class CustomerRow {
@@ -421,14 +461,55 @@ class StockPageData {
   const StockPageData(
     this.items, {
     this.hubs = const [],
-    this.selectedHubId = 1,
+    this.selectedHubId,
   });
   final List<StockRow> items;
   final List<OptionItem> hubs;
-  final int selectedHubId;
+
+  /// The hub whose stock is shown; null = every hub together.
+  final int? selectedHubId;
   double get totalValue => items.fold(0, (s, x) => s + x.value);
   double get totalQuantity => items.fold(0, (s, x) => s + x.quantity);
   int get lowCount => items.where((x) => x.isLow).length;
+}
+
+/// A stock movement between two hubs (تحويل بين المخازن).
+class TransferRow {
+  const TransferRow({
+    required this.id,
+    required this.ref,
+    required this.date,
+    required this.sourceName,
+    required this.destName,
+    required this.productName,
+    required this.quantity,
+    required this.value,
+    this.notes = '',
+  });
+
+  factory TransferRow.fromMap(Map<String, Object?> m) => TransferRow(
+        id: m['id'] as int,
+        ref: _s(m['transfer_ref']),
+        date: _s(m['transfer_date']).length >= 10
+            ? _s(m['transfer_date']).substring(0, 10)
+            : _s(m['transfer_date']),
+        sourceName: _s(m['source_name']),
+        destName: _s(m['dest_name']),
+        productName: _s(m['product_name']),
+        quantity: _d(m['quantity']),
+        value: _d(m['value_transferred']),
+        notes: _s(m['notes']),
+      );
+
+  final int id;
+  final String ref;
+  final String date;
+  final String sourceName;
+  final String destName;
+  final String productName;
+  final double quantity;
+  final double value;
+  final String notes;
 }
 
 // ── Expenses, treasury, profit ────────────────────────────────────
@@ -644,6 +725,9 @@ class InvoiceRow {
     required this.total,
     required this.paid,
     this.repName = '',
+    this.paymentMethod = '',
+    this.returnedQuantity = 0,
+    this.returnedAmount = 0,
   });
 
   factory InvoiceRow.sale(SaleRow s) => InvoiceRow(
@@ -656,6 +740,9 @@ class InvoiceRow {
         total: s.amount,
         paid: s.paid,
         repName: s.repName,
+        paymentMethod: s.paymentMethodLabel,
+        returnedQuantity: s.returnedQuantity,
+        returnedAmount: s.returnedAmount,
       );
 
   factory InvoiceRow.purchase(PurchaseRow p) => InvoiceRow(
@@ -667,6 +754,7 @@ class InvoiceRow {
         items: p.items,
         total: p.total,
         paid: p.paid,
+        paymentMethod: p.paymentMethodLabel,
       );
 
   final bool isSale;
@@ -680,6 +768,15 @@ class InvoiceRow {
 
   /// المندوب on a sale invoice; empty for purchases.
   final String repName;
+
+  /// كاش / تحويل / آجل.
+  final String paymentMethod;
+
+  /// What was returned from this invoice (sale returns).
+  final double returnedQuantity;
+  final double returnedAmount;
+
+  bool get hasReturns => returnedQuantity > 0.0001;
 
   double get remaining => total - paid;
   String get kindLabel => isSale ? 'فاتورة بيع' : 'فاتورة شراء';

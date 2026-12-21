@@ -59,6 +59,15 @@ class OperationsService {
     if (v <= 0) throw OperationException('$what يجب أن يكون أكبر من صفر');
   }
 
+  /// طرق الدفع على الفاتورة: كاش / تحويل / آجل.
+  static const List<String> paymentMethods = ['كاش', 'تحويل', 'آجل'];
+
+  static void _checkPaymentMethod(String? method) {
+    if (method != null && method.trim().isNotEmpty && !paymentMethods.contains(method)) {
+      throw const OperationException('اختر طريقة الدفع');
+    }
+  }
+
   /// SQL for a product's display label (name - color - size) on alias [p].
   static String _labelSql(String p) =>
       "($p.name || CASE WHEN COALESCE($p.color, '') != '' THEN ' - ' || $p.color ELSE '' END"
@@ -173,7 +182,13 @@ class OperationsService {
 
   static final _salesSelect = '''
     SELECT i.*, COALESCE(${_labelSql('p')}, i.transaction_type) AS product_name,
-      COALESCE(r.name, '') AS rep_name
+      COALESCE(r.name, '') AS rep_name,
+      COALESCE((SELECT SUM(srl.quantity) FROM sale_return_lines srl
+                JOIN sale_returns sr ON sr.id = srl.return_id
+                WHERE sr.invoice_id = i.id), 0) AS returned_quantity,
+      COALESCE((SELECT SUM(srl.line_total) FROM sale_return_lines srl
+                JOIN sale_returns sr ON sr.id = srl.return_id
+                WHERE sr.invoice_id = i.id), 0) AS returned_amount
     FROM invoices i
     LEFT JOIN products p ON p.id = i.product_id
     LEFT JOIN sales_reps r ON r.id = i.rep_id
@@ -190,6 +205,7 @@ class OperationsService {
   Future<List<SaleReturnRow>> saleReturns() async {
     final rows = await _db.query('''
       SELECT sr.*,
+        COALESCE(i.invoice_number, '') AS invoice_number,
         COALESCE(h.name, '') AS hub_name,
         COALESCE(${_labelSql('p')}, '') AS product_name,
         COALESCE(srl.quantity, 0) AS quantity,
@@ -198,6 +214,7 @@ class OperationsService {
       LEFT JOIN sale_return_lines srl ON srl.return_id = sr.id
       LEFT JOIN products p ON p.id = srl.product_id
       LEFT JOIN hubs h ON h.id = sr.hub_id
+      LEFT JOIN invoices i ON i.id = sr.invoice_id
       ORDER BY sr.return_date DESC, sr.id DESC
     ''');
     return rows.map(SaleReturnRow.fromMap).toList();
@@ -251,14 +268,12 @@ class OperationsService {
     return rows.map(StockRow.fromMap).toList();
   }
 
-  Future<StockPageData> stockPage({int? hubId}) async {
-    final id = hubId ?? AppConfig.mainWarehouseId;
-    return StockPageData(
-      await stock(hubId: id),
-      hubs: await hubs(),
-      selectedHubId: id,
-    );
-  }
+  /// Stock for one hub, or for every hub together when [hubId] is null.
+  Future<StockPageData> stockPage({int? hubId}) async => StockPageData(
+        await stock(hubId: hubId),
+        hubs: await hubs(),
+        selectedHubId: hubId,
+      );
 
   Future<List<ExpenseRow>> expenses() async {
     final rows = await _db.query('SELECT * FROM expenses ORDER BY date DESC, id DESC');
@@ -606,12 +621,14 @@ class OperationsService {
     String? notes,
     int accountId = 1,
     int hubId = AppConfig.mainWarehouseId,
+    String? paymentMethod,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitCost, 'السعر');
     await _checkAccount(accountId);
     await _checkHub(hubId);
+    _checkPaymentMethod(paymentMethod);
     final total = quantity * unitCost;
     if (paid < 0 || paid > total + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
@@ -628,6 +645,7 @@ class OperationsService {
         'total_amount': total,
         'transport_cost': 0,
         'paid_amount': paid,
+        'payment_method': paymentMethod,
         'notes': notes,
         'cash_account_id': accountId,
         'created_at': _now(),
@@ -731,6 +749,7 @@ class OperationsService {
     _checkPositive(unitPrice, 'السعر');
     await _checkAccount(accountId);
     await _checkHub(hubId);
+    _checkPaymentMethod(paymentMethod);
     final amount = quantity * unitPrice;
     if (paid < 0 || paid > amount + 0.001) {
       throw const OperationException('المدفوع لا يمكن أن يزيد عن إجمالي الفاتورة');
@@ -819,12 +838,38 @@ class OperationsService {
     int hubId = AppConfig.mainWarehouseId,
     int accountId = 1,
     String? notes,
+    int? invoiceId,
   }) async {
     _checkDate(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitPrice, 'السعر');
     await _checkHub(hubId);
     if (refundCash) await _checkAccount(accountId);
+
+    // Returning against the original invoice: the invoice must belong to the
+    // customer and the returned quantity may not pass what is still out.
+    if (invoiceId != null) {
+      final inv = await _db.query(
+        'SELECT customer_id, quantity FROM invoices WHERE id = ?',
+        [invoiceId],
+      );
+      if (inv.isEmpty) throw const OperationException('الفاتورة غير موجودة');
+      if ((inv.first['customer_id'] as int?) != customerId) {
+        throw const OperationException('الفاتورة لا تخص هذا العميل');
+      }
+      final soldQty = (inv.first['quantity'] as num?)?.toDouble() ?? 0.0;
+      final returned = await _db.query(
+        'SELECT COALESCE(SUM(srl.quantity), 0) AS q FROM sale_return_lines srl '
+        'JOIN sale_returns sr ON sr.id = srl.return_id WHERE sr.invoice_id = ?',
+        [invoiceId],
+      );
+      final already = (returned.first['q'] as num?)?.toDouble() ?? 0.0;
+      if (already + quantity > soldQty + 0.0001) {
+        throw OperationException(
+          'الكمية المرتجعة أكبر من المتبقي في الفاتورة. المتاح: ${Fmt0.q(soldQty - already)}',
+        );
+      }
+    }
 
     final cust = await _db.query('SELECT name FROM customers WHERE id = ?', [customerId]);
     if (cust.isEmpty) throw const OperationException('اختر العميل');
@@ -850,6 +895,7 @@ class OperationsService {
         'customer_id': customerId,
         'customer_name': cust.first['name'],
         'hub_id': hubId,
+        'invoice_id': invoiceId,
         'return_date': date,
         'total_amount': totalAmount,
         'refund_cash': refundCash ? 1 : 0,
@@ -969,6 +1015,20 @@ class OperationsService {
       notes: notes,
     );
     _changed();
+  }
+
+  /// Every stock movement between two hubs, newest first.
+  Future<List<TransferRow>> stockTransfers() async {
+    final rows = await _db.query('''
+      SELECT t.*, COALESCE(s.name, '') AS source_name, COALESCE(d.name, '') AS dest_name,
+        COALESCE(${_labelSql('p')}, '') AS product_name
+      FROM stock_transfers t
+      LEFT JOIN hubs s ON s.id = t.source_hub_id
+      LEFT JOIN hubs d ON d.id = t.dest_hub_id
+      LEFT JOIN products p ON p.id = t.product_id
+      ORDER BY t.transfer_date DESC, t.id DESC
+    ''');
+    return rows.map(TransferRow.fromMap).toList();
   }
 
   /// Customer pays part of the credit: reduces the balance and settles the

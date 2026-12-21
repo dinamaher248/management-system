@@ -37,6 +37,7 @@ class DatabaseService {
             await _ensureProductsMinStockAlert(db);
             await ensureCashAccountsSchema(db);
             await ensureSalesRepsSchema(db);
+            await ensurePaymentMethodSchema(db);
           },
         ),
       );
@@ -364,6 +365,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           await _ensureProductsMinStockAlert(db);
           await ensureCashAccountsSchema(db);
           await ensureSalesRepsSchema(db);
+          await ensurePaymentMethodSchema(db);
         },
       ),
     );
@@ -1181,6 +1183,13 @@ CREATE TABLE IF NOT EXISTS sale_returns (
   FOREIGN KEY(created_by) REFERENCES users(id) ON DELETE SET NULL
 )''');
 
+    // A return may point at the sale invoice it came from (nullable, so
+    // returns recorded without an invoice keep working).
+    final returnCols = await db.rawQuery('PRAGMA table_info(sale_returns)');
+    if (!returnCols.any((c) => c['name'] == 'invoice_id')) {
+      await db.execute('ALTER TABLE sale_returns ADD COLUMN invoice_id INTEGER');
+    }
+
     await db.execute('''
 CREATE TABLE IF NOT EXISTS sale_return_lines (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1398,6 +1407,7 @@ CREATE TABLE IF NOT EXISTS cash_transfers (
   /// and older backup files keep working.
   Future<void> _migrateToV21(Database db) async {
     await ensureSalesRepsSchema(db);
+    await ensurePaymentMethodSchema(db);
   }
 
   /// Called on every DB open — the reps table and the invoice column, safe on
@@ -1414,6 +1424,18 @@ CREATE TABLE IF NOT EXISTS sales_reps (
     final cols = await db.rawQuery('PRAGMA table_info(invoices)');
     if (cols.isNotEmpty && !cols.any((c) => c['name'] == 'rep_id')) {
       await db.execute('ALTER TABLE invoices ADD COLUMN rep_id INTEGER');
+    }
+  }
+
+  /// v22: طريقة الدفع (كاش / تحويل / آجل) on sale and purchase invoices.
+  /// Additive: one nullable column each, safe on every open.
+  Future<void> ensurePaymentMethodSchema(Database db) async {
+    for (final table in ['invoices', 'purchase_documents']) {
+      final cols = await db.rawQuery('PRAGMA table_info($table)');
+      if (cols.isEmpty) continue;
+      if (!cols.any((c) => c['name'] == 'payment_method')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN payment_method TEXT');
+      }
     }
   }
 

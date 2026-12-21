@@ -18,7 +18,10 @@ class Printables {
         info: [
           '${inv.isSale ? 'العميل' : 'المورد'}: ${inv.party}',
           'التاريخ: ${_d(inv.date)}',
+          'طريقة الدفع: ${inv.paymentMethod}',
           if (inv.repName.isNotEmpty) 'المندوب: ${inv.repName}',
+          if (inv.hasReturns)
+            'المرتجع: ${Fmt.qty(inv.returnedQuantity)} بقيمة ${Fmt.money(inv.returnedAmount)}',
         ],
         tables: [
           PrintTable(
@@ -28,6 +31,7 @@ class Printables {
             ],
             totals: [
               'الإجمالي: ${Fmt.money(inv.total)}',
+              if (inv.hasReturns) 'المرتجع: ${Fmt.money(inv.returnedAmount)}',
               if (inv.remaining > 0.0001) 'المتبقي (آجل): ${Fmt.money(inv.remaining)}',
             ],
           ),

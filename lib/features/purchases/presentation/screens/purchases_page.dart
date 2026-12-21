@@ -196,7 +196,14 @@ class _PurchasesPageState extends State<PurchasesPage> {
       showMessage(context, 'أضف مورداً أولاً', error: true);
       return;
     }
-    openForm(context, PurchaseForm(suppliers: data.suppliers, products: data.products));
+    openForm(
+      context,
+      PurchaseForm(
+        suppliers: data.suppliers,
+        products: data.products,
+        hubs: data.hubs,
+      ),
+    );
   }
 
   void _paySupplier(BuildContext context, PurchasesPageData data, {SupplierRow? supplier}) {
