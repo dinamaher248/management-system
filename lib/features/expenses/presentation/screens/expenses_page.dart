@@ -29,6 +29,20 @@ class _ExpensesPageState extends State<ExpensesPage> {
   int _tab = 0;
   int? _accountId;
 
+  DateTime? _from;
+  DateTime? _to;
+
+  /// بند المصروف المختار في فلتر المصروفات، أو null للكل.
+  String? _category;
+
+  bool get _hasFilters => _from != null || _to != null || _category != null;
+
+  void _resetFilters() => setState(() {
+        _from = null;
+        _to = null;
+        _category = null;
+      });
+
   static const _tabs = ['الخزينة اليومية', 'كل العمليات', 'المصروفات'];
 
   @override
@@ -41,6 +55,18 @@ class _ExpensesPageState extends State<ExpensesPage> {
           if (_accountId != null && !data.accounts.any((a) => a.id == _accountId)) {
             _accountId = null;
           }
+          final from = _from == null ? null : AppConfig.isoDate(_from!);
+          final to = _to == null ? null : AppConfig.isoDate(_to!);
+          final categories = data.expenses.map((e) => e.category).toSet().toList()..sort();
+          if (_category != null && !categories.contains(_category)) _category = null;
+          final expenses = data.expenses
+              .where((e) => inIsoRange(e.date, from: from, to: to))
+              .where((e) => _category == null || e.category == _category)
+              .toList();
+          final ledger = data.ledger
+              .where((l) => inIsoRange(l.date, from: from, to: to))
+              .toList();
+          final expensesTotal = expenses.fold<double>(0, (s, e) => s + e.amount);
           return ScrollingPageBody(
             content: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -70,6 +96,47 @@ class _ExpensesPageState extends State<ExpensesPage> {
                   index: _tab,
                   onChanged: (i) => setState(() => _tab = i),
                 ),
+                if (_tab != 0) ...[
+                  const SizedBox(height: AppTokens.s2),
+                  FilterBar(
+                    from: _from,
+                    to: _to,
+                    onFromChanged: (d) => setState(() => _from = d),
+                    onToChanged: (d) => setState(() => _to = d),
+                    hasFilters: _hasFilters,
+                    onReset: _resetFilters,
+                    dropdowns: [
+                      if (_tab == 2)
+                        FilterDropdown(
+                          label: 'البند',
+                          value: _category == null
+                              ? null
+                              : categories.indexOf(_category!) + 1,
+                          items: {
+                            for (var i = 0; i < categories.length; i++) i + 1: categories[i],
+                          },
+                          onChanged: (v) => setState(
+                            () => _category = v == null ? null : categories[v - 1],
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (_tab == 2) ...[
+                    const SizedBox(height: AppTokens.s2),
+                    if (_hasFilters) ...[
+                      Text('الأرقام محسوبة على الفلاتر', style: AppType.secondary),
+                      const SizedBox(height: AppTokens.s1),
+                    ],
+                    NumberCardsRow(cards: [
+                      NumberCard(
+                        title: 'إجمالي المصروفات',
+                        value: Fmt.money(expensesTotal),
+                        valueColor: AppTokens.danger,
+                      ),
+                      NumberCard(title: 'عدد المصروفات', value: '${expenses.length}'),
+                    ]),
+                  ],
+                ],
                 if (_tab == 0) ...[
                   const SizedBox(height: AppTokens.s2),
                   Wrap(
@@ -100,8 +167,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
               0 => _treasurySlivers(data),
               1 => [
                   SliverTable<LedgerRow>(
-                    rows: data.ledger,
-                    emptyText: 'لا توجد عمليات',
+                    rows: ledger,
+                    emptyText: _hasFilters ? 'لا توجد عمليات في هذه الفترة' : 'لا توجد عمليات',
                     columns: [
                       TableColumnDef(
                         title: 'التاريخ',
@@ -127,8 +194,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
                 ],
               _ => [
                   SliverTable<ExpenseRow>(
-                    rows: data.expenses,
-                    emptyText: 'لا توجد مصروفات',
+                    rows: expenses,
+                    emptyText: _hasFilters ? 'لا توجد مصروفات بهذه الفلاتر' : 'لا توجد مصروفات',
                     columns: [
                       TableColumnDef(
                         title: 'التاريخ',

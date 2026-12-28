@@ -28,14 +28,56 @@ class _SalesPageState extends State<SalesPage> {
   /// 0 = فواتير البيع، 1 = مرتجعات العملاء.
   int _tab = 0;
 
+  DateTime? _from;
+  DateTime? _to;
+  int? _customerId;
+
+  /// 1 = مدفوع، 2 = آجل، null = الكل.
+  int? _payStatus;
+
+  bool get _hasFilters =>
+      _from != null || _to != null || _customerId != null || _payStatus != null;
+
+  void _resetFilters() => setState(() {
+        _from = null;
+        _to = null;
+        _customerId = null;
+        _payStatus = null;
+      });
+
   @override
   Widget build(BuildContext context) {
     final ops = di.sl<OperationsService>();
     return BlocProvider(
       create: (_) => PageDataCubit<SalesPageData>(ops.salesPage, ops.changes)..load(),
       child: PageBody<SalesPageData>(
-        builder: (context, data) => ScrollingPageBody(
-          content: Column(
+        builder: (context, data) {
+          final from = _from == null ? null : AppConfig.isoDate(_from!);
+          final to = _to == null ? null : AppConfig.isoDate(_to!);
+          final sales = data.sales
+              .where((s) => inIsoRange(s.date, from: from, to: to))
+              .where((s) => _customerId == null || s.customerId == _customerId)
+              .where((s) => matchesPayStatus(s.remaining, _payStatus))
+              .toList();
+          final returns = data.returns
+              .where((r) => inIsoRange(r.date, from: from, to: to))
+              .where((r) => _customerId == null || r.customerId == _customerId)
+              .toList();
+          final returnsTotal = returns.fold<double>(0, (s, r) => s + r.totalAmount);
+          final salesTotal = sales.fold<double>(0, (s, x) => s + x.amount) - returnsTotal;
+          final collected = sales.fold<double>(0, (s, x) => s + x.paid) -
+              returns.where((r) => r.refundCash).fold<double>(0, (s, r) => s + r.totalAmount);
+          final credit = sales.fold<double>(0, (s, x) => s + x.remaining);
+          // Customer balances are a running figure, not tied to a date range;
+          // only the customer filter narrows them.
+          final creditVsCollected = _customerId == null
+              ? data.creditVsCollected
+              : customersCreditTotal(
+                  data.customers.where((c) => c.id == _customerId).toList(),
+                );
+
+          return ScrollingPageBody(
+            content: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               PageHeader(
@@ -58,26 +100,30 @@ class _SalesPageState extends State<SalesPage> {
                 ],
               ),
               const SizedBox(height: AppTokens.s2),
+              if (_hasFilters) ...[
+                Text('الأرقام محسوبة على الفلاتر', style: AppType.secondary),
+                const SizedBox(height: AppTokens.s1),
+              ],
               NumberCardsRow(cards: [
-                NumberCard(title: 'إجمالي المبيعات', value: Fmt.money(data.totalSales)),
+                NumberCard(title: 'إجمالي المبيعات', value: Fmt.money(salesTotal)),
                 NumberCard(
                   title: 'المحصل',
-                  value: Fmt.money(data.totalCollected),
+                  value: Fmt.money(collected),
                   valueColor: AppTokens.success,
                 ),
                 NumberCard(
                   title: 'الآجل',
-                  value: Fmt.money(data.totalCredit),
+                  value: Fmt.money(credit),
                   valueColor: AppTokens.secondary,
                 ),
                 NumberCard(
                   title: 'المرتجعات',
-                  value: Fmt.money(data.totalReturns),
-                  valueColor: data.totalReturns > 0 ? AppTokens.danger : null,
+                  value: Fmt.money(returnsTotal),
+                  valueColor: returnsTotal > 0 ? AppTokens.danger : null,
                 ),
                 NumberCard(
                   title: 'الفرق بين الآجل والتحصيل',
-                  value: Fmt.money(data.creditVsCollected),
+                  value: Fmt.money(creditVsCollected),
                   valueColor: AppTokens.secondary,
                 ),
               ]),
@@ -87,13 +133,38 @@ class _SalesPageState extends State<SalesPage> {
                 index: _tab,
                 onChanged: (i) => setState(() => _tab = i),
               ),
+              const SizedBox(height: AppTokens.s2),
+              FilterBar(
+                from: _from,
+                to: _to,
+                onFromChanged: (d) => setState(() => _from = d),
+                onToChanged: (d) => setState(() => _to = d),
+                hasFilters: _hasFilters,
+                onReset: _resetFilters,
+                dropdowns: [
+                  FilterDropdown(
+                    label: 'العميل',
+                    width: 260,
+                    value: _customerId,
+                    items: {for (final c in data.customers) c.id: c.name},
+                    onChanged: (v) => setState(() => _customerId = v),
+                  ),
+                  if (_tab == 0)
+                    FilterDropdown(
+                      label: 'الدفع',
+                      value: _payStatus,
+                      items: const {1: 'مدفوع', 2: 'آجل'},
+                      onChanged: (v) => setState(() => _payStatus = v),
+                    ),
+                ],
+              ),
             ],
           ),
           tableSlivers: [
             if (_tab == 0)
               SliverTable<SaleRow>(
-                rows: data.sales,
-                emptyText: 'لا توجد مبيعات',
+                rows: sales,
+                emptyText: _hasFilters ? 'لا توجد مبيعات بهذه الفلاتر' : 'لا توجد مبيعات',
                 onRowTap: (s) {
                   final id = s.customerId;
                   if (id != null) openPanel(context, CustomerCardScreen(customerId: id));
@@ -146,8 +217,8 @@ class _SalesPageState extends State<SalesPage> {
               )
             else
               SliverTable<SaleReturnRow>(
-                rows: data.returns,
-                emptyText: 'لا توجد مرتجعات',
+                rows: returns,
+                emptyText: _hasFilters ? 'لا توجد مرتجعات بهذه الفلاتر' : 'لا توجد مرتجعات',
                 columns: [
                   TableColumnDef(
                     title: 'التاريخ',
@@ -177,7 +248,8 @@ class _SalesPageState extends State<SalesPage> {
                 ],
               ),
           ],
-        ),
+          );
+        },
       ),
     );
   }

@@ -12,6 +12,14 @@ bool inIsoRange(String date, {String? from, String? to}) {
   return true;
 }
 
+/// Sales filter on payment state: 1 = paid (nothing left), 2 = credit (still
+/// owed), null = every sale. Used by the filter bar on the sales page.
+bool matchesPayStatus(double remaining, int? status) => switch (status) {
+      1 => remaining <= 0.0001,
+      2 => remaining > 0.0001,
+      _ => true,
+    };
+
 class OptionItem {
   const OptionItem(this.id, this.name);
   final int id;
