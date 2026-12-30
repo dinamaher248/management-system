@@ -35,6 +35,9 @@ class AppSidebar extends StatelessWidget {
     required this.onOpenSettings,
     this.onHome,
     this.companyName = 'شركة الرؤية',
+    this.userName,
+    this.roleLabel,
+    this.onLogout,
   });
 
   final AppPage? selected;
@@ -45,6 +48,12 @@ class AppSidebar extends StatelessWidget {
   /// the five pages. It is highlighted while [selected] is null.
   final VoidCallback? onHome;
   final String companyName;
+
+  /// Who is signed in, shown at the bottom of the sidebar with their role so
+  /// the user always knows which kind of account they are working in.
+  final String? userName;
+  final String? roleLabel;
+  final VoidCallback? onLogout;
 
   @override
   Widget build(BuildContext context) {
@@ -82,6 +91,12 @@ class AppSidebar extends StatelessWidget {
                 onTap: () => onSelect(page),
               ),
             const Spacer(),
+            if (userName != null && userName!.isNotEmpty)
+              _SignedInUser(
+                userName: userName!,
+                roleLabel: roleLabel ?? '',
+                onLogout: onLogout,
+              ),
             const Divider(color: Colors.white24),
             Padding(
               padding: const EdgeInsets.all(AppTokens.s1),
@@ -140,6 +155,56 @@ class _SidebarItem extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+/// The signed-in user and their role, at the bottom of the sidebar.
+class _SignedInUser extends StatelessWidget {
+  const _SignedInUser({
+    required this.userName,
+    required this.roleLabel,
+    this.onLogout,
+  });
+
+  final String userName;
+  final String roleLabel;
+  final VoidCallback? onLogout;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppTokens.s1, vertical: 4),
+      child: Row(
+        children: [
+          const Icon(Icons.person_outline, color: Colors.white70, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  userName,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.bodyBold.copyWith(color: Colors.white),
+                ),
+                Text(
+                  roleLabel,
+                  style: AppType.secondary.copyWith(color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
+          if (onLogout != null)
+            IconButton(
+              tooltip: 'تسجيل الخروج',
+              icon: const Icon(Icons.logout, color: Colors.white70, size: 18),
+              onPressed: onLogout,
+            ),
+        ],
       ),
     );
   }

@@ -5,6 +5,7 @@ import 'widgets/backup_card.dart';
 import 'widgets/company_info_card.dart';
 import 'widgets/settings_shared_widgets.dart';
 import 'widgets/system_card.dart';
+import 'widgets/users_card.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -49,6 +50,8 @@ class _SettingsBody extends StatelessWidget {
                     child: Column(
                       children: [
                         SystemCard(),
+                        SizedBox(height: 20),
+                        UsersCard(),
                         SizedBox(height: 20),
                         AboutCard(),
                       ],

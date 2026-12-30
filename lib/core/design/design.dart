@@ -1,6 +1,7 @@
 export 'app_theme.dart';
 export 'app_tokens.dart';
 export 'fmt.dart';
+export 'widgets/admin_action.dart';
 export 'widgets/app_sidebar.dart';
 export 'widgets/form_fields.dart';
 export 'widgets/number_card.dart';

@@ -3,7 +3,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../core/design/design.dart';
 import '../core/di/injection.dart' as di;
+import '../core/routing/app_route.dart';
 import '../core/services/operations_service.dart';
+import '../core/services/session_service.dart';
 import '../core/utils/widgets/header_widget.dart';
 import '../features/accounts/presentation/screens/accounts_page.dart';
 import '../features/customers/presentation/cubit/customers_cubit.dart';
@@ -33,11 +35,13 @@ class _NavigationShellState extends State<NavigationShell> {
   late final DashboardCubit _dashboardCubit;
   late final CustomersCubit _customersCubit;
   late final OperationsService _ops;
+  late final SessionService _session;
 
   @override
   void initState() {
     super.initState();
     _ops = di.sl<OperationsService>();
+    _session = di.sl<SessionService>();
     _dashboardCubit = di.sl<DashboardCubit>()..load();
     _customersCubit = di.sl<CustomersCubit>()..load();
     _ops.changes.addListener(_refreshHome);
@@ -53,6 +57,11 @@ class _NavigationShellState extends State<NavigationShell> {
     _ops.changes.removeListener(_refreshHome);
     _customersCubit.close();
     super.dispose();
+  }
+
+  void _logout() {
+    _session.signOut();
+    Navigator.of(context).pushReplacementNamed(AppRouter.login);
   }
 
   void _openSettings() {
@@ -80,11 +89,17 @@ class _NavigationShellState extends State<NavigationShell> {
               child: Row(
                 children: [
                   // First child of an RTL Row sits on the right.
-                  AppSidebar(
-                    selected: _page,
-                    onSelect: (p) => setState(() => _page = p),
-                    onHome: () => setState(() => _page = null),
-                    onOpenSettings: _openSettings,
+                  ListenableBuilder(
+                    listenable: _session,
+                    builder: (context, _) => AppSidebar(
+                      selected: _page,
+                      onSelect: (p) => setState(() => _page = p),
+                      onHome: () => setState(() => _page = null),
+                      onOpenSettings: _openSettings,
+                      userName: _session.userName,
+                      roleLabel: _session.roleLabel,
+                      onLogout: _logout,
+                    ),
                   ),
                   Expanded(
                     child: IndexedStack(

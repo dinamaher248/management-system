@@ -549,6 +549,95 @@ class ExpenseRow {
 /// One line on the treasury page. Every operation entered on another page
 /// (purchase, supplier payment, sale, collection, expense) appears here, plus
 /// the treasury's own entries (deposit, withdrawal, custody).
+/// The operation types on the operations page, in the order the filter lists
+/// them: the five the client named first, then the rest.
+const List<String> ledgerKindOrder = [
+  'withdrawal',
+  'capital_deposit',
+  'sale',
+  'purchase',
+  'transfer_in',
+  'transfer_out',
+  'supplier_payment',
+  'collection',
+  'expense',
+  'sale_return',
+  'driver_advance',
+  'driver_settlement',
+];
+
+/// The Arabic name of an operation type.
+String ledgerKindLabel(String kind) => switch (kind) {
+      'purchase' => 'شراء',
+      'supplier_payment' => 'سداد مورد',
+      'sale' => 'بيع',
+      'sale_return' => 'مرتجع مبيعات',
+      'collection' => 'تحصيل عميل',
+      'expense' => 'مصروف',
+      'capital_deposit' => 'إيداع',
+      'withdrawal' => 'سحب',
+      'driver_advance' => 'عهدة',
+      'driver_settlement' => 'تسوية عهدة',
+      'transfer_out' => 'تحويل إلى',
+      'transfer_in' => 'تحويل من',
+      _ => kind,
+    };
+
+/// The operation types actually present in [rows], in [ledgerKindOrder] order,
+/// so the filter only offers what the data has. Unknown types come last.
+List<String> ledgerKindsIn(Iterable<LedgerRow> rows) {
+  final present = {for (final r in rows) r.kind};
+  final ordered = <String>[
+    for (final k in ledgerKindOrder)
+      if (present.remove(k)) k,
+  ];
+  final rest = present.toList()..sort();
+  ordered.addAll(rest);
+  return ordered;
+}
+
+/// The operations page filter: a date range and one type, either or both.
+/// A null bound or type means that filter is off.
+List<LedgerRow> filterLedgerRows(
+  Iterable<LedgerRow> rows, {
+  String? from,
+  String? to,
+  String? kind,
+}) =>
+    [
+      for (final r in rows)
+        if (inIsoRange(r.date, from: from, to: to) &&
+            (kind == null || r.kind == kind))
+          r,
+    ];
+
+/// The totals shown above the operations table, over the filtered rows only.
+class LedgerTotals {
+  const LedgerTotals({
+    required this.count,
+    required this.cashIn,
+    required this.cashOut,
+  });
+
+  factory LedgerTotals.of(Iterable<LedgerRow> rows) {
+    var count = 0;
+    var cashIn = 0.0;
+    var cashOut = 0.0;
+    for (final r in rows) {
+      count++;
+      if (r.cash > 0) cashIn += r.cash;
+      if (r.cash < 0) cashOut += -r.cash;
+    }
+    return LedgerTotals(count: count, cashIn: cashIn, cashOut: cashOut);
+  }
+
+  final int count;
+  final double cashIn;
+  final double cashOut;
+
+  double get net => cashIn - cashOut;
+}
+
 class LedgerRow {
   const LedgerRow({
     required this.kind,
@@ -590,21 +679,7 @@ class LedgerRow {
   final String accountName;
   final String createdAt;
 
-  String get kindLabel => switch (kind) {
-        'purchase' => 'شراء',
-        'supplier_payment' => 'سداد مورد',
-        'sale' => 'بيع',
-        'sale_return' => 'مرتجع مبيعات',
-        'collection' => 'تحصيل عميل',
-        'expense' => 'مصروف',
-        'capital_deposit' => 'إيداع',
-        'withdrawal' => 'سحب',
-        'driver_advance' => 'عهدة',
-        'driver_settlement' => 'تسوية عهدة',
-        'transfer_out' => 'تحويل إلى',
-        'transfer_in' => 'تحويل من',
-        _ => kind,
-      };
+  String get kindLabel => ledgerKindLabel(kind);
 }
 
 /// One line of the daily treasury sheet: a cash movement with the balance

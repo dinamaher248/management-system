@@ -8,6 +8,8 @@ import '../../../../core/presentation/form_helpers.dart';
 import '../../../../core/presentation/page_data_cubit.dart';
 import '../../../../core/services/operations_models.dart';
 import '../../../../core/services/operations_service.dart';
+import '../../../../core/services/permissions.dart';
+import '../../../../core/services/session_service.dart';
 import '../../../customers/presentation/screens/customer_card_screen.dart';
 import '../../../customers/presentation/screens/forms/customer_form.dart';
 import '../../../reps/presentation/screens/rep_form.dart';
@@ -85,8 +87,10 @@ class _SalesPageState extends State<SalesPage> {
                 addLabel: '+ فاتورة بيع',
                 onAdd: () => _addSale(context, data),
                 secondaryActions: [
-                  SecondaryButton(
+                  AdminOnlyButton(
                     label: '+ مرتجع من عميل',
+                    allowed: di.sl<SessionService>().isAdmin,
+                    permission: AppPermission.manageReturns,
                     onPressed: () => _addReturn(context, data),
                   ),
                   SecondaryButton(

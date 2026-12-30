@@ -35,12 +35,17 @@ class _ExpensesPageState extends State<ExpensesPage> {
   /// بند المصروف المختار في فلتر المصروفات، أو null للكل.
   String? _category;
 
-  bool get _hasFilters => _from != null || _to != null || _category != null;
+  /// نوع العملية المختار في فلتر كل العمليات، أو null للكل.
+  String? _kind;
+
+  bool get _hasFilters =>
+      _from != null || _to != null || _category != null || _kind != null;
 
   void _resetFilters() => setState(() {
         _from = null;
         _to = null;
         _category = null;
+        _kind = null;
       });
 
   static const _tabs = ['الخزينة اليومية', 'كل العمليات', 'المصروفات'];
@@ -63,9 +68,15 @@ class _ExpensesPageState extends State<ExpensesPage> {
               .where((e) => inIsoRange(e.date, from: from, to: to))
               .where((e) => _category == null || e.category == _category)
               .toList();
-          final ledger = data.ledger
-              .where((l) => inIsoRange(l.date, from: from, to: to))
-              .toList();
+          final kinds = ledgerKindsIn(data.ledger);
+          if (_kind != null && !kinds.contains(_kind)) _kind = null;
+          final ledger = filterLedgerRows(
+            data.ledger,
+            from: from,
+            to: to,
+            kind: _kind,
+          );
+          final totals = LedgerTotals.of(ledger);
           final expensesTotal = expenses.fold<double>(0, (s, e) => s + e.amount);
           return ScrollingPageBody(
             content: Column(
@@ -106,6 +117,18 @@ class _ExpensesPageState extends State<ExpensesPage> {
                     hasFilters: _hasFilters,
                     onReset: _resetFilters,
                     dropdowns: [
+                      if (_tab == 1)
+                        FilterDropdown(
+                          label: 'النوع',
+                          value: _kind == null ? null : kinds.indexOf(_kind!) + 1,
+                          items: {
+                            for (var i = 0; i < kinds.length; i++)
+                              i + 1: ledgerKindLabel(kinds[i]),
+                          },
+                          onChanged: (v) => setState(
+                            () => _kind = v == null ? null : kinds[v - 1],
+                          ),
+                        ),
                       if (_tab == 2)
                         FilterDropdown(
                           label: 'البند',
@@ -121,6 +144,27 @@ class _ExpensesPageState extends State<ExpensesPage> {
                         ),
                     ],
                   ),
+                  if (_tab == 1) ...[
+                    const SizedBox(height: AppTokens.s2),
+                    if (_hasFilters) ...[
+                      Text('الأرقام محسوبة على الفلاتر', style: AppType.secondary),
+                      const SizedBox(height: AppTokens.s1),
+                    ],
+                    NumberCardsRow(cards: [
+                      NumberCard(title: 'عدد العمليات', value: '${totals.count}'),
+                      NumberCard(
+                        title: 'إجمالي الوارد',
+                        value: Fmt.money(totals.cashIn),
+                        valueColor: AppTokens.success,
+                      ),
+                      NumberCard(
+                        title: 'إجمالي المنصرف',
+                        value: Fmt.money(totals.cashOut),
+                        valueColor: AppTokens.danger,
+                      ),
+                      NumberCard(title: 'صافي الحركة', value: Fmt.money(totals.net)),
+                    ]),
+                  ],
                   if (_tab == 2) ...[
                     const SizedBox(height: AppTokens.s2),
                     if (_hasFilters) ...[

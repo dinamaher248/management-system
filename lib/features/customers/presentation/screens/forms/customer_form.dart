@@ -4,6 +4,8 @@ import '../../../../../core/design/design.dart';
 import '../../../../../core/di/injection.dart' as di;
 import '../../../../../core/presentation/form_helpers.dart';
 import '../../../../../core/services/operations_service.dart';
+import '../../../../../core/services/permissions.dart';
+import '../../../../../core/services/session_service.dart';
 
 class CustomerForm extends StatefulWidget {
   const CustomerForm({super.key});
@@ -44,7 +46,10 @@ class _CustomerFormState extends State<CustomerForm> with FormSaver {
         AppTextField(label: 'اسم العميل', controller: _name),
         AppTextField(label: 'الهاتف', controller: _phone),
         AppTextField(label: 'العنوان', controller: _address),
-        AppTextField(label: 'آجل سابق (رصيد افتتاحي)', controller: _opening, isNumber: true),
+        if (di.sl<SessionService>().can(AppPermission.correctBalances))
+          AppTextField(label: 'آجل سابق (رصيد افتتاحي)', controller: _opening, isNumber: true)
+        else
+          const AdminOnlyNote(permission: AppPermission.correctBalances),
       ],
     );
   }
