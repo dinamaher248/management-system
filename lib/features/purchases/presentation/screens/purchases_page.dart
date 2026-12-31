@@ -11,6 +11,7 @@ import '../../../../core/services/operations_service.dart';
 import 'forms/purchase_form.dart';
 import 'forms/supplier_form.dart';
 import 'forms/supplier_payment_form.dart';
+import 'forms/supplier_settle_form.dart';
 
 /// المشتريات — purchase invoices, with the suppliers in a second tab.
 /// The invoices tab filters by date, supplier and item.
@@ -70,6 +71,10 @@ class _PurchasesPageState extends State<PurchasesPage> {
                     SecondaryButton(
                       label: 'سداد مورد',
                       onPressed: () => _paySupplier(context, data),
+                    ),
+                    SecondaryButton(
+                      label: 'تسوية رصيد مورد',
+                      onPressed: () => _settleSupplier(context, data),
                     ),
                   ],
                 ),
@@ -182,6 +187,20 @@ class _PurchasesPageState extends State<PurchasesPage> {
                       flex: 2,
                       cell: (_, r) => SupplierBalanceText(balance: r.balance),
                     ),
+                    TableColumnDef(
+                      title: 'إجراءات',
+                      minWidth: 90,
+                      cell: (ctx, r) => IconButton(
+                        tooltip: r.balance >= 0 ? 'سداد' : 'تسوية كمشتريات',
+                        icon: const Icon(
+                          Icons.handshake_outlined,
+                          size: 20,
+                          color: AppTokens.primary,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _settleSupplier(context, data, supplier: r),
+                      ),
+                    ),
                   ],
                 ),
             ],
@@ -202,6 +221,26 @@ class _PurchasesPageState extends State<PurchasesPage> {
         suppliers: data.suppliers,
         products: data.products,
         hubs: data.hubs,
+      ),
+    );
+  }
+
+  void _settleSupplier(
+    BuildContext context,
+    PurchasesPageData data, {
+    SupplierRow? supplier,
+  }) {
+    if (data.suppliers.isEmpty) {
+      showMessage(context, 'لا يوجد موردون', error: true);
+      return;
+    }
+    openForm(
+      context,
+      SupplierSettleForm(
+        suppliers: data.suppliers,
+        products: data.products,
+        hubs: data.hubs,
+        initial: supplier,
       ),
     );
   }

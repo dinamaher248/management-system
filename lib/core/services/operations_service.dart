@@ -690,6 +690,83 @@ class OperationsService {
     return id;
   }
 
+  /// Settles what is between us and a supplier, whichever way it points.
+  ///
+  /// When we owe him the settlement is a payment (cash out of [accountId]).
+  /// When he owes us it is recorded as a purchase — goods received against the
+  /// credit — with a product and quantity when the goods actually came in, or
+  /// as a settlement purchase with no lines when it is the balance alone.
+  /// Either way the supplier balance moves toward zero and the ledger stays
+  /// right.
+  Future<int> settleSupplier({
+    required int supplierId,
+    required double amount,
+    required String date,
+    String? notes,
+    int accountId = 1,
+    int? productId,
+    double? quantity,
+    int hubId = AppConfig.mainWarehouseId,
+  }) async {
+    _checkPositive(amount, 'المبلغ');
+    SupplierRow? row;
+    for (final s in await suppliers()) {
+      if (s.id == supplierId) {
+        row = s;
+        break;
+      }
+    }
+    if (row == null) throw const OperationException('اختر المورد');
+    final balance = row.balance;
+    if (balance.abs() < 0.005) {
+      throw const OperationException('رصيد المورد صفر — مفيش تسوية مطلوبة');
+    }
+    if (balance > 0) {
+      // علينا للمورد: سداد.
+      return paySupplier(
+        supplierId: supplierId,
+        amount: amount,
+        date: date,
+        notes: notes ?? 'تسوية رصيد مورد',
+        accountId: accountId,
+      );
+    }
+    // المورد مدين لنا: تتسجل مشتريات.
+    if (productId != null && (quantity ?? 0) > 0) {
+      final qty = quantity!;
+      return addPurchase(
+        supplierId: supplierId,
+        productId: productId,
+        quantity: qty,
+        unitCost: amount / qty,
+        paid: 0,
+        date: date,
+        notes: notes ?? 'تسوية رصيد مورد',
+        accountId: accountId,
+        hubId: hubId,
+      );
+    }
+    _checkDate(date);
+    await _checkAccount(accountId);
+    await _checkHub(hubId);
+    final id = await _db.insert('purchase_documents', {
+      'document_number': _ref('PO'),
+      'supplier_id': supplierId,
+      'hub_id': hubId,
+      'purchase_date': date,
+      'status': 'posted',
+      'total_amount': amount,
+      'transport_cost': 0,
+      'paid_amount': 0,
+      'payment_method': null,
+      'notes': notes ?? 'تسوية رصيد مورد',
+      'cash_account_id': accountId,
+      'created_at': _now(),
+    });
+    _changed();
+    return id;
+  }
+
   Future<int> paySupplier({
     required int supplierId,
     required double amount,
