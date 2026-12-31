@@ -85,6 +85,19 @@ class DashboardLoaded extends DashboardState {
   final double todayCollected;
   final double todayExpenses;
 
+  /// أول يوم في الفترة المفتوحة: اليوم اللي بعد آخر شهر مقفول، أو '' لو مفيش
+  /// شهر مقفول لسه (يعني الأرقام من أول التشغيل).
+  final String periodStartIso;
+
+  /// 'كل الفترة' أو 'من 1 ديسمبر 2026'.
+  final String periodLabel;
+
+  /// اسم آخر شهر مقفول، أو null.
+  final String? closedThroughLabel;
+
+  /// هل الشهر الحالي نفسه مقفول؟
+  final bool currentMonthClosed;
+
   // الحقول القديمة لحفظ التوافق البرمجي التام دون كسر أي كود
   final int totalCratesSold;
   final double totalPayments;
@@ -130,6 +143,10 @@ class DashboardLoaded extends DashboardState {
     this.todayPurchases = 0.0,
     this.todayCollected = 0.0,
     this.todayExpenses = 0.0,
+    this.periodStartIso = '',
+    this.periodLabel = 'كل الفترة',
+    this.closedThroughLabel,
+    this.currentMonthClosed = false,
     this.totalCratesSold = 0,
     this.totalPayments = 0.0,
     this.totalOutstanding = 0.0,
@@ -165,6 +182,8 @@ class DashboardLoaded extends DashboardState {
         totalExpenses,
         totalCogs,
         netProfit,
+        periodStartIso,
+        currentMonthClosed,
         monthlyReports.length,
       ];
 }

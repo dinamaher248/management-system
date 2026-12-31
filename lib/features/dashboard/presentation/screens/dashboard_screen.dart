@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
+import '../../../../core/di/injection.dart' as di;
+import '../../../../core/services/operations_service.dart';
+import '../../../../core/services/session_service.dart';
 import '../cubit/dashboard_cubit.dart';
 import '../cubit/dashboard_state.dart';
 
@@ -71,7 +74,34 @@ class DashboardScreen extends StatelessWidget {
                             ),
                           ],
                         ),
-                        ElevatedButton.icon(
+                        Row(
+                          children: [
+                            if (di.sl<SessionService>().isAdmin) ...[
+                              ElevatedButton.icon(
+                                onPressed: () => _toggleMonthClose(context, s),
+                                icon: Icon(
+                                  s.currentMonthClosed
+                                      ? Icons.lock_open_rounded
+                                      : Icons.event_available_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(
+                                  s.currentMonthClosed ? 'فتح الشهر' : 'تقفيل الشهر',
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: s.currentMonthClosed
+                                      ? const Color(0xff64748B)
+                                      : const Color(0xff0F766E),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 18, vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10)),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            ElevatedButton.icon(
                           onPressed: () => context.read<DashboardCubit>().load(),
                           icon: const Icon(Icons.refresh_rounded, size: 18),
                           label: const Text('تحديث البيانات'),
@@ -81,10 +111,58 @@ class DashboardScreen extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                           ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                     const SizedBox(height: 20),
+
+                    // ─── Period strip: what the numbers below cover ─────────
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: s.currentMonthClosed
+                            ? const Color(0xffFEF3C7)
+                            : const Color(0xffECFDF5),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: s.currentMonthClosed
+                              ? const Color(0xffF59E0B)
+                              : const Color(0xff10B981),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            s.currentMonthClosed
+                                ? Icons.lock_outline
+                                : Icons.calendar_month_rounded,
+                            size: 20,
+                            color: s.currentMonthClosed
+                                ? const Color(0xffB45309)
+                                : const Color(0xff047857),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              s.currentMonthClosed
+                                  ? 'الشهر الحالي مقفول — الأرقام اللي تحت بتاعة ${s.periodLabel}. افتح الشهر لو محتاج تسجل فيه.'
+                                  : 'الأرقام اللي تحت بتاعة ${s.periodLabel}'
+                                      '${s.closedThroughLabel == null ? '' : ' (آخر شهر مقفول: ${s.closedThroughLabel})'}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: s.currentMonthClosed
+                                    ? const Color(0xff92400E)
+                                    : const Color(0xff065F46),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
 
                     // ─── Today's Strip ───────────────────────────────────────
                     Container(
@@ -515,5 +593,92 @@ class DashboardScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Closes the current month, or opens it again when it is already closed.
+  /// The dashboard's flows restart from the first day after the close; balances,
+  /// quantities and credit carry over untouched.
+  Future<void> _toggleMonthClose(BuildContext context, DashboardLoaded s) async {
+    final ops = di.sl<OperationsService>();
+    final session = di.sl<SessionService>();
+    final now = DateTime.now();
+    final period = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+
+    if (s.currentMonthClosed) {
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: const Text('فتح الشهر'),
+          content: const Text(
+            'الشهر هيتفتح تاني والتسجيل فيه هيرجع. الأرقام هتتحسب من البيانات زي ما هي.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dCtx).pop(false),
+              child: const Text('رجوع'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dCtx).pop(true),
+              child: const Text('فتح الشهر'),
+            ),
+          ],
+        ),
+      );
+      if (open != true) return;
+      await ops.reopenMonth(period);
+      if (context.mounted) context.read<DashboardCubit>().load();
+      return;
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('تقفيل الشهر'),
+        content: Text(
+          'هيتسجل تقفيل الشهر بأرقامه الحالية:\\n'
+          '• المبيعات: ${s.totalSalesAmount.toStringAsFixed(2)}\\n'
+          '• المشتريات: ${s.totalPurchasesAmount.toStringAsFixed(2)}\\n'
+          '• المصروفات: ${s.totalExpenses.toStringAsFixed(2)}\\n'
+          '• صافي الربح: ${s.netProfit.toStringAsFixed(2)}\\n\\n'
+          'الأرصدة والكميات والآجل بتنتقل للشهر الجديد زي ما هي، '
+          'واللوحة تبدأ من أول الشهر الجديد. بعد التقفيل مينفعش تتسجل '
+          'عمليات بتاريخ الشهر المقفول إلا لما تفتحه تاني.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dCtx).pop(false),
+            child: const Text('رجوع'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xff0F766E)),
+            onPressed: () => Navigator.of(dCtx).pop(true),
+            child: const Text('تقفيل الشهر'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ops.closeMonth(
+        period: period,
+        closedBy: session.user?.id,
+        closedByName: session.userName,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('تم تقفيل الشهر'),
+            backgroundColor: Color(0xff0F766E),
+          ),
+        );
+        context.read<DashboardCubit>().load();
+      }
+    } on OperationException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.message), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 }

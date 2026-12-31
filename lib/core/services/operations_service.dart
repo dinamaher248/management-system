@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -633,6 +634,7 @@ class OperationsService {
     String? paymentMethod,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitCost, 'السعر');
     await _checkAccount(accountId);
@@ -747,6 +749,7 @@ class OperationsService {
       );
     }
     _checkDate(date);
+    await _checkOpen(date);
     await _checkAccount(accountId);
     await _checkHub(hubId);
     final id = await _db.insert('purchase_documents', {
@@ -775,6 +778,7 @@ class OperationsService {
     int accountId = 1,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(amount, 'المبلغ');
     await _checkAccount(accountId);
     final id = await _db.insert('supplier_payments', {
@@ -831,6 +835,7 @@ class OperationsService {
     int? repId,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitPrice, 'السعر');
     await _checkAccount(accountId);
@@ -927,6 +932,7 @@ class OperationsService {
     int? invoiceId,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(quantity, 'الكمية');
     _checkPositive(unitPrice, 'السعر');
     await _checkHub(hubId);
@@ -1081,6 +1087,7 @@ class OperationsService {
     String? notes,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(quantity, 'الكمية');
     await _checkHub(sourceHubId);
     await _checkHub(destHubId);
@@ -1127,6 +1134,7 @@ class OperationsService {
     int accountId = 1,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(amount, 'المبلغ');
     await _checkAccount(accountId);
     late int id;
@@ -1329,6 +1337,7 @@ class OperationsService {
     int accountId = 1,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(amount, 'المبلغ');
     await _checkAccount(accountId);
     final id = await _db.insert('expenses', {
@@ -1379,6 +1388,7 @@ class OperationsService {
     int accountId = 1,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(amount, 'المبلغ');
     await _checkAccount(accountId);
     final id = await _treasuryRow(
@@ -1420,6 +1430,7 @@ class OperationsService {
     String? notes,
   }) async {
     _checkDate(date);
+    await _checkOpen(date);
     _checkPositive(amount, 'المبلغ');
     if (fromAccountId == toAccountId) {
       throw const OperationException('اختر حسابين مختلفين');
@@ -1436,6 +1447,166 @@ class OperationsService {
     });
     _changed();
     return id;
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  // تقفيل الشهر (monthly close)
+  //
+  // Closing a month records its totals and starts the dashboard's flows from
+  // the first day after it. Nothing is moved or copied: stock quantities, cash
+  // balances and customer/supplier balances are running figures and carry over
+  // by themselves. A closed month refuses new operations dated inside it until
+  // it is opened again, so its numbers cannot change after the fact.
+  // ════════════════════════════════════════════════════════════════
+
+  static String periodOf(String isoDate) =>
+      isoDate.length >= 7 ? isoDate.substring(0, 7) : isoDate;
+
+  Future<List<MonthClose>> monthCloses() async {
+    final rows = await _db.query('SELECT * FROM month_closes ORDER BY period DESC');
+    return rows.map(MonthClose.fromMap).toList();
+  }
+
+  Future<MonthClose?> lastMonthClose() async {
+    final rows = await _db.query(
+      'SELECT * FROM month_closes ORDER BY period DESC LIMIT 1',
+    );
+    return rows.isEmpty ? null : MonthClose.fromMap(rows.first);
+  }
+
+  Future<MonthClose?> monthClose(String period) async {
+    final rows = await _db.query(
+      'SELECT * FROM month_closes WHERE period = ?',
+      [period],
+    );
+    return rows.isEmpty ? null : MonthClose.fromMap(rows.first);
+  }
+
+  Future<bool> isPeriodClosed(String isoDate) async =>
+      await monthClose(periodOf(isoDate)) != null;
+
+  /// Refuses work dated inside a closed month.
+  Future<void> _checkOpen(String isoDate) async {
+    final closed = await isPeriodClosed(isoDate);
+    if (closed) {
+      throw OperationException(
+        'شهر ${periodOf(isoDate)} مقفول — افتح الشهر من الإعدادات قبل التسجيل فيه',
+      );
+    }
+  }
+
+  /// Closes [period] ('YYYY-MM'): records its totals with who closed it.
+  Future<MonthClose> closeMonth({
+    required String period,
+    int? closedBy,
+    String? closedByName,
+  }) async {
+    if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(period)) {
+      throw const OperationException('اختر الشهر اللي هيتقفل');
+    }
+    final now = DateTime.now();
+    final currentPeriod = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    if (period.compareTo(currentPeriod) > 0) {
+      throw const OperationException('مينفعش تقفل شهر لسه مجاش');
+    }
+    if (await monthClose(period) != null) {
+      throw const OperationException('الشهر مقفول بالفعل');
+    }
+    final from = '$period-01';
+    final snapshot = await _periodSnapshot(period, from);
+    await _db.insert('month_closes', {
+      'period': period,
+      'closed_at': _now(),
+      'closed_by': closedBy,
+      'closed_by_name': closedByName,
+      'snapshot': jsonEncode(snapshot),
+    });
+    _changed();
+    return MonthClose(
+      period: period,
+      closedAt: _now(),
+      closedByName: closedByName ?? '',
+      snapshot: snapshot,
+    );
+  }
+
+  /// Opens a closed month again. The snapshot is dropped; the month's figures
+  /// come back from the data as it is then.
+  Future<void> reopenMonth(String period) async {
+    await _db.delete('month_closes', 'period = ?', [period]);
+    _changed();
+  }
+
+  Future<Map<String, dynamic>> _periodSnapshot(String period, String from) async {
+    final to = _monthEnd(period);
+    double sum(List<Map<String, Object?>> rows) =>
+        (rows.first['s'] as num?)?.toDouble() ?? 0.0;
+    final sales = await _db.query(
+      "SELECT COALESCE(SUM(amount), 0) AS s FROM invoices "
+      "WHERE substr(date, 1, 10) BETWEEN ? AND ? "
+      "AND COALESCE(status, '') != 'cancelled' AND COALESCE(cancelled_at, '') = ''",
+      [from, to],
+    );
+    final returns = await _db.query(
+      'SELECT COALESCE(SUM(total_amount), 0) AS s FROM sale_returns '
+      "WHERE substr(return_date, 1, 10) BETWEEN ? AND ? "
+      "AND COALESCE(cancelled_at, '') = ''",
+      [from, to],
+    );
+    final purchases = await _db.query(
+      'SELECT COALESCE(SUM(total_amount), 0) AS s FROM purchase_documents '
+      "WHERE substr(purchase_date, 1, 10) BETWEEN ? AND ? "
+      "AND COALESCE(cancelled_at, '') = ''",
+      [from, to],
+    );
+    final expenses = await _db.query(
+      'SELECT COALESCE(SUM(amount), 0) AS s FROM expenses '
+      "WHERE substr(date, 1, 10) BETWEEN ? AND ? "
+      "AND COALESCE(cancelled_at, '') = ''",
+      [from, to],
+    );
+    final ledgerRows = await _db.query(
+      'SELECT cash FROM ($ledgerSql) l WHERE substr(l.date, 1, 10) BETWEEN ? AND ?',
+      [from, to],
+    );
+    var cashIn = 0.0;
+    var cashOut = 0.0;
+    for (final r in ledgerRows) {
+      final c = (r['cash'] as num?)?.toDouble() ?? 0.0;
+      if (c > 0) cashIn += c;
+      if (c < 0) cashOut += -c;
+    }
+    final customerDebt = await _db.query(
+      'SELECT COALESCE(SUM(COALESCE(opening_tomato_debt, 0) + COALESCE(tomato_amount, 0) '
+      '- COALESCE(paid_amount, 0)), 0) AS s FROM customers '
+      'WHERE COALESCE(is_archived, 0) = 0',
+    );
+    final stock = await _db.query(
+      'SELECT COALESCE(SUM(hs.quantity), 0) AS s, '
+      'COALESCE(SUM(hs.quantity * COALESCE(pw.current_wac, 0)), 0) AS v '
+      'FROM hub_stock hs LEFT JOIN product_wac pw ON pw.product_id = hs.product_id',
+    );
+    return {
+      'period': period,
+      'sales': sum(sales),
+      'returns': sum(returns),
+      'purchases': sum(purchases),
+      'expenses': sum(expenses),
+      'cash_in': cashIn,
+      'cash_out': cashOut,
+      'net_cash': cashIn - cashOut,
+      'customer_debt': sum(customerDebt),
+      'stock_quantity': (stock.first['s'] as num?)?.toDouble() ?? 0.0,
+      'stock_value': (stock.first['v'] as num?)?.toDouble() ?? 0.0,
+      'treasury': await cashBalance(),
+    };
+  }
+
+  static String _monthEnd(String period) {
+    final year = int.tryParse(period.split('-').first) ?? 1970;
+    final month = int.tryParse(period.split('-').last) ?? 1;
+    final lastDay = DateTime(year, month + 1, 0).day;
+    return '$period-${lastDay.toString().padLeft(2, '0')}';
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -1545,6 +1716,7 @@ class OperationsService {
     final customerId = inv['customer_id'] as int?;
     final hubId = (inv['hub_id'] as int?) ?? AppConfig.mainWarehouseId;
     final number = _str(inv['invoice_number']);
+    await _checkOpen(_str(inv['date']));
     final now = _now();
 
     final lines = await _db.query('SELECT * FROM sale_lines WHERE invoice_id = ?', [id]);
@@ -1733,6 +1905,7 @@ class OperationsService {
       'SELECT * FROM purchase_lines WHERE purchase_id = ?',
       [id],
     );
+    await _checkOpen(date);
 
     await _db.runInTransaction((txn) async {
       for (final l in lines) {
@@ -1785,6 +1958,7 @@ class OperationsService {
     if (_str(row['cancelled_at']).isNotEmpty) {
       throw const OperationException('السداد ملغى بالفعل');
     }
+    await _checkOpen(_str(row['payment_date']));
     await _cancelRow('supplier_payments', id, reversedBy);
     await _recordReversal(
       docType: 'supplier_payment',
@@ -1814,6 +1988,7 @@ class OperationsService {
     }
     final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
     final customerId = row['customer_id'] as int?;
+    await _checkOpen(_str(row['date'] ?? row['created_at']));
 
     await _db.runInTransaction((txn) async {
       if (customerId != null) {
@@ -1891,6 +2066,7 @@ class OperationsService {
       'SELECT * FROM sale_return_lines WHERE return_id = ?',
       [id],
     );
+    await _checkOpen(date);
 
     await _db.runInTransaction((txn) async {
       for (final l in lines) {
@@ -1950,6 +2126,7 @@ class OperationsService {
     if (_str(row['cancelled_at']).isNotEmpty) {
       throw const OperationException('المصروف ملغى بالفعل');
     }
+    await _checkOpen(_str(row['date']));
     await _cancelRow('expenses', id, reversedBy);
     await _recordReversal(
       docType: 'expense',
@@ -1975,6 +2152,7 @@ class OperationsService {
     if (_str(row['cancelled_at']).isNotEmpty) {
       throw const OperationException('العملية ملغاة بالفعل');
     }
+    await _checkOpen(_str(row['date']));
     await _cancelRow('treasury_transactions', id, reversedBy);
     await _recordReversal(
       docType: 'treasury',
@@ -2000,6 +2178,7 @@ class OperationsService {
     if (_str(row['cancelled_at']).isNotEmpty) {
       throw const OperationException('التحويل ملغى بالفعل');
     }
+    await _checkOpen(_str(row['date']));
     await _cancelRow('cash_transfers', id, reversedBy);
     await _recordReversal(
       docType: 'transfer',

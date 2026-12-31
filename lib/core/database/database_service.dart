@@ -39,6 +39,7 @@ class DatabaseService {
             await ensureSalesRepsSchema(db);
             await ensurePaymentMethodSchema(db);
             await ensureReversalSchema(db);
+            await ensureMonthCloseSchema(db);
           },
         ),
       );
@@ -368,6 +369,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           await ensureSalesRepsSchema(db);
           await ensurePaymentMethodSchema(db);
           await ensureReversalSchema(db);
+          await ensureMonthCloseSchema(db);
         },
       ),
     );
@@ -1480,6 +1482,24 @@ CREATE TABLE IF NOT EXISTS reversals (
         await db.execute('ALTER TABLE $table ADD COLUMN cancelled_by INTEGER');
       }
     }
+  }
+
+  /// v24: تقفيل الشهر (monthly close).
+  ///
+  /// One row per closed month, holding the totals of that month at the moment
+  /// it was closed and who closed it. Closing a month does not move any money
+  /// or stock: balances carry over on their own, and the dashboard starts its
+  /// flows from the first day after the last close.
+  Future<void> ensureMonthCloseSchema(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS month_closes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period TEXT NOT NULL UNIQUE,
+  closed_at TEXT NOT NULL,
+  closed_by INTEGER,
+  closed_by_name TEXT,
+  snapshot TEXT
+)''');
   }
 
   /// Puts each product's total stock in the main warehouse (hub 1).

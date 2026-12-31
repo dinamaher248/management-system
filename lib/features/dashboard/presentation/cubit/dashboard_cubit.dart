@@ -2,6 +2,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/database/database_service.dart';
 import '../../../../core/di/injection.dart' as di;
+import '../../../../core/services/operations_service.dart';
 import 'dashboard_state.dart';
 
 class DashboardCubit extends Cubit<DashboardState> {
@@ -14,12 +15,28 @@ class DashboardCubit extends Cubit<DashboardState> {
     try {
       final todayStr = DateTime.now().toIso8601String().substring(0, 10);
 
+      // The open period: flows start the day after the last closed month, so
+      // closing a month resets the dashboard's numbers without touching any
+      // balance. Balances (cash, credit, stock) carry over on their own.
+      final ops = di.sl<OperationsService>();
+      final lastClose = await ops.lastMonthClose();
+      final flowFrom = lastClose?.nextPeriodStart;
+      final flowArgs = flowFrom == null ? const <Object?>[] : <Object?>[flowFrom];
+      final flowWhere = flowFrom == null ? '' : ' AND substr(date, 1, 10) >= ?';
+      final currentPeriod =
+          '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}';
+      final currentMonthClosed = await ops.monthClose(currentPeriod) != null;
+
       // 1. Total Sales (net of sale returns)
       final salesRows = await _db.query(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM invoices WHERE status != 'cancelled'",
+        "SELECT COALESCE(SUM(amount), 0) as s FROM invoices "
+        "WHERE status != 'cancelled' AND COALESCE(cancelled_at, '') = ''$flowWhere",
+        flowArgs,
       );
       final salesReturnRows = await _db.query(
-        'SELECT COALESCE(SUM(total_amount), 0) as s FROM sale_returns',
+        'SELECT COALESCE(SUM(total_amount), 0) as s FROM sale_returns '
+        "WHERE COALESCE(cancelled_at, '') = ''$flowWhere",
+        flowArgs,
       );
       final totalSalesAmount =
           ((salesRows.first['s'] as num?)?.toDouble() ?? 0.0) -
@@ -27,7 +44,9 @@ class DashboardCubit extends Cubit<DashboardState> {
 
       // 2. Total Purchases
       final purchaseRows = await _db.query(
-        "SELECT COALESCE(SUM(total_amount), 0) as s FROM purchase_documents WHERE status = 'posted'",
+        "SELECT COALESCE(SUM(total_amount), 0) as s FROM purchase_documents "
+        "WHERE status = 'posted' AND COALESCE(cancelled_at, '') = ''$flowWhere",
+        flowArgs,
       );
       final totalPurchasesAmount = (purchaseRows.first['s'] as num?)?.toDouble() ?? 0.0;
 
@@ -44,7 +63,8 @@ class DashboardCubit extends Cubit<DashboardState> {
 
       // 5. Supplier Debts (Purchases - Supplier Payments + Opening Balances)
       final suppPaymentRows = await _db.query(
-        "SELECT COALESCE(SUM(amount), 0) as s FROM supplier_payments",
+        "SELECT COALESCE(SUM(amount), 0) as s FROM supplier_payments "
+        "WHERE COALESCE(cancelled_at, '') = ''",
       );
       final suppPaymentsTotal = (suppPaymentRows.first['s'] as num?)?.toDouble() ?? 0.0;
 
@@ -53,7 +73,8 @@ class DashboardCubit extends Cubit<DashboardState> {
       );
       final suppOpeningTotal = (suppOpeningRows.first['s'] as num?)?.toDouble() ?? 0.0;
       final paidWithPurchaseRows = await _db.query(
-        "SELECT COALESCE(SUM(paid_amount), 0) as s FROM purchase_documents",
+        "SELECT COALESCE(SUM(paid_amount), 0) as s FROM purchase_documents "
+        "WHERE COALESCE(cancelled_at, '') = ''",
       );
       final paidWithPurchase = (paidWithPurchaseRows.first['s'] as num?)?.toDouble() ?? 0.0;
       // Negative = suppliers owe us overall.
@@ -92,17 +113,22 @@ class DashboardCubit extends Cubit<DashboardState> {
       final totalSuppliers = (suppCountRows.first['cnt'] as int?) ?? 0;
 
       // 9. Total Expenses
-      final expRows = await _db.query("SELECT COALESCE(SUM(amount), 0) as s FROM expenses");
+      final expRows = await _db.query(
+        "SELECT COALESCE(SUM(amount), 0) as s FROM expenses "
+        "WHERE COALESCE(cancelled_at, '') = ''$flowWhere",
+        flowArgs,
+      );
       final totalExpenses = (expRows.first['s'] as num?)?.toDouble() ?? 0.0;
 
       // 9b. Net profit: sales - cost of goods sold - expenses.
       // Cost of goods comes from the frozen cost of every sold line.
-      final cogsRows = await _db.query('''
-        SELECT COALESCE(SUM(sl.quantity * sl.wac_at_sale), 0) as s
-        FROM sale_lines sl
-        JOIN invoices i ON i.id = sl.invoice_id
-        WHERE COALESCE(i.status, '') != 'cancelled'
-      ''');
+      final cogsRows = await _db.query(
+        'SELECT COALESCE(SUM(sl.quantity * sl.wac_at_sale), 0) as s '
+        'FROM sale_lines sl JOIN invoices i ON i.id = sl.invoice_id '
+        "WHERE COALESCE(i.status, '') != 'cancelled' "
+        "AND COALESCE(i.cancelled_at, '') = ''$flowWhere",
+        flowArgs,
+      );
       final totalCogs = (cogsRows.first['s'] as num?)?.toDouble() ?? 0.0;
       final netProfit = totalSalesAmount - totalCogs - totalExpenses;
 
@@ -200,10 +226,40 @@ class DashboardCubit extends Cubit<DashboardState> {
           todayPurchases: todayPurchases,
           todayCollected: todayCollected,
           todayExpenses: todayExpenses,
+          periodStartIso: flowFrom ?? '',
+          periodLabel: flowFrom == null
+              ? 'كل الفترة'
+              : 'من ${_dayLabel(flowFrom)}',
+          closedThroughLabel: lastClose?.label,
+          currentMonthClosed: currentMonthClosed,
         ),
       );
     } catch (e) {
       emit(DashboardError(e.toString()));
     }
+  }
+
+  /// '1 ديسمبر 2026' from an ISO date.
+  static String _dayLabel(String iso) {
+    final parts = iso.split('-');
+    if (parts.length < 3) return iso;
+    const names = [
+      '',
+      'يناير',
+      'فبراير',
+      'مارس',
+      'إبريل',
+      'مايو',
+      'يونيو',
+      'يوليو',
+      'أغسطس',
+      'سبتمبر',
+      'أكتوبر',
+      'نوفمبر',
+      'ديسمبر',
+    ];
+    final month = int.tryParse(parts[1]) ?? 0;
+    final day = int.tryParse(parts[2]) ?? 0;
+    return '$day ${month >= 1 && month <= 12 ? names[month] : ''} ${parts[0]}';
   }
 }

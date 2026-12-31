@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // Read models for the five pages. Plain immutable values built from SQL rows.
 
 double _d(Object? v) => (v as num?)?.toDouble() ?? 0.0;
@@ -972,4 +974,70 @@ class RepRow {
   final bool isActive;
 
   OptionItem get option => OptionItem(id, name);
+}
+
+
+/// A month that was closed (تقفيل شهر): its period 'YYYY-MM', who closed it,
+/// and the totals it carried at that moment.
+class MonthClose {
+  const MonthClose({
+    required this.period,
+    required this.closedAt,
+    this.closedByName = '',
+    this.snapshot = const {},
+  });
+
+  factory MonthClose.fromMap(Map<String, Object?> m) {
+    Map<String, dynamic> snap = const {};
+    final raw = m['snapshot']?.toString() ?? '';
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) snap = Map<String, dynamic>.from(decoded);
+      } catch (_) {
+        snap = const {};
+      }
+    }
+    return MonthClose(
+      period: _s(m['period']),
+      closedAt: _s(m['closed_at']),
+      closedByName: _s(m['closed_by_name']),
+      snapshot: snap,
+    );
+  }
+
+  final String period;
+  final String closedAt;
+  final String closedByName;
+  final Map<String, dynamic> snapshot;
+
+  int get year => int.tryParse(period.split('-').first) ?? 0;
+  int get month => int.tryParse(period.split('-').last) ?? 0;
+
+  static const _names = [
+    '',
+    'يناير',
+    'فبراير',
+    'مارس',
+    'إبريل',
+    'مايو',
+    'يونيو',
+    'يوليو',
+    'أغسطس',
+    'سبتمبر',
+    'أكتوبر',
+    'نوفمبر',
+    'ديسمبر',
+  ];
+
+  /// 'ديسمبر 2026'
+  String get label =>
+      '${month >= 1 && month <= 12 ? _names[month] : period} $year';
+
+  /// The first day of the month after this one: where the next period starts.
+  String get nextPeriodStart {
+    final nextMonth = month == 12 ? 1 : month + 1;
+    final nextYear = month == 12 ? year + 1 : year;
+    return '$nextYear-${nextMonth.toString().padLeft(2, '0')}-01';
+  }
 }
