@@ -38,6 +38,7 @@ class DatabaseService {
             await ensureCashAccountsSchema(db);
             await ensureSalesRepsSchema(db);
             await ensurePaymentMethodSchema(db);
+            await ensureReversalSchema(db);
           },
         ),
       );
@@ -366,6 +367,7 @@ CREATE TABLE IF NOT EXISTS monthly_reports (
           await ensureCashAccountsSchema(db);
           await ensureSalesRepsSchema(db);
           await ensurePaymentMethodSchema(db);
+          await ensureReversalSchema(db);
         },
       ),
     );
@@ -1435,6 +1437,47 @@ CREATE TABLE IF NOT EXISTS sales_reps (
       if (cols.isEmpty) continue;
       if (!cols.any((c) => c['name'] == 'payment_method')) {
         await db.execute('ALTER TABLE $table ADD COLUMN payment_method TEXT');
+      }
+    }
+  }
+
+  /// v23: إلغاء عملية مسجّلة (reversal).
+  ///
+  /// Every document that can be reversed carries `cancelled_at` and
+  /// `cancelled_by`, so the row stays in the database for the record while the
+  /// ledger, the balances and the pages stop counting it. `reversals` keeps one
+  /// row per reversal with who did it and why. Additive and safe on every open.
+  Future<void> ensureReversalSchema(Database db) async {
+    await db.execute('''
+CREATE TABLE IF NOT EXISTS reversals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_type TEXT NOT NULL,
+  doc_id INTEGER NOT NULL,
+  doc_ref TEXT,
+  reason TEXT,
+  amount REAL DEFAULT 0,
+  reversed_by INTEGER,
+  reversed_by_name TEXT,
+  reversed_at TEXT NOT NULL
+)''');
+    const tables = [
+      'invoices',
+      'purchase_documents',
+      'supplier_payments',
+      'payments',
+      'expenses',
+      'sale_returns',
+      'treasury_transactions',
+      'cash_transfers',
+    ];
+    for (final table in tables) {
+      final cols = await db.rawQuery('PRAGMA table_info($table)');
+      if (cols.isEmpty) continue;
+      if (!cols.any((c) => c['name'] == 'cancelled_at')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN cancelled_at TEXT');
+      }
+      if (!cols.any((c) => c['name'] == 'cancelled_by')) {
+        await db.execute('ALTER TABLE $table ADD COLUMN cancelled_by INTEGER');
       }
     }
   }

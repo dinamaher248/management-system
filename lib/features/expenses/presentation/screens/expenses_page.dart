@@ -8,6 +8,7 @@ import '../../../../core/presentation/form_helpers.dart';
 import '../../../../core/presentation/page_data_cubit.dart';
 import '../../../../core/services/operations_models.dart';
 import '../../../../core/services/operations_service.dart';
+import '../../../../core/services/session_service.dart';
 import 'forms/cash_account_form.dart';
 import 'forms/expense_form.dart';
 import 'forms/transfer_form.dart';
@@ -233,6 +234,14 @@ class _ExpensesPageState extends State<ExpensesPage> {
                         title: 'حركة الخزينة',
                         cell: (_, r) => _CashText(cash: r.cash),
                       ),
+                      TableColumnDef(
+                        title: 'إجراءات',
+                        minWidth: 70,
+                        cell: (ctx, r) => ReverseIconButton(
+                          allowed: di.sl<SessionService>().isAdmin,
+                          onPressed: () => _reverseOperation(ctx, r),
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -314,6 +323,32 @@ class _ExpensesPageState extends State<ExpensesPage> {
         ],
       ),
     ];
+  }
+
+  /// Cancels one line of the operations table. The admin only.
+  Future<void> _reverseOperation(BuildContext context, LedgerRow row) async {
+    final session = di.sl<SessionService>();
+    final ops = di.sl<OperationsService>();
+    await confirmReverse(
+      context,
+      what: '${row.kindLabel} ${row.ref}',
+      onConfirm: (reason) async {
+        try {
+          await ops.reverseOperation(
+            kind: row.kind,
+            docId: row.docId,
+            reason: reason,
+            reversedBy: session.user?.id,
+            reversedByName: session.userName,
+          );
+          if (context.mounted) showMessage(context, 'تم إلغاء العملية');
+        } on OperationException catch (e) {
+          if (context.mounted) showMessage(context, e.message, error: true);
+        } catch (e) {
+          if (context.mounted) showMessage(context, 'تعذر الإلغاء: $e', error: true);
+        }
+      },
+    );
   }
 
   Widget _cell(TreasuryLine r, String text, {Color? color, bool bold = false}) {

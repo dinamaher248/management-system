@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
 import '../config/app_config.dart';
 import '../database/database_service.dart';
 import '../database/ledger_sql.dart';
@@ -138,11 +140,14 @@ class OperationsService {
     final rows = await _db.query('''
       SELECT s.*,
         COALESCE((SELECT SUM(pd.total_amount) FROM purchase_documents pd
-                  WHERE pd.supplier_id = s.id), 0) AS total_purchases,
+                  WHERE pd.supplier_id = s.id
+                    AND COALESCE(pd.cancelled_at, '') = ''), 0) AS total_purchases,
         COALESCE((SELECT SUM(pd.paid_amount) FROM purchase_documents pd
-                  WHERE pd.supplier_id = s.id), 0)
+                  WHERE pd.supplier_id = s.id
+                    AND COALESCE(pd.cancelled_at, '') = ''), 0)
         + COALESCE((SELECT SUM(sp.amount) FROM supplier_payments sp
-                  WHERE sp.supplier_id = s.id), 0) AS total_paid
+                  WHERE sp.supplier_id = s.id
+                    AND COALESCE(sp.cancelled_at, '') = ''), 0) AS total_paid
       FROM suppliers s
       WHERE s.is_active = 1
       ORDER BY s.name
@@ -160,6 +165,7 @@ class OperationsService {
                   WHERE pl2.purchase_id = pd.id) AS product_ids
       FROM purchase_documents pd
       LEFT JOIN suppliers s ON s.id = pd.supplier_id
+      WHERE COALESCE(pd.cancelled_at, '') = ''
       ORDER BY pd.purchase_date DESC, pd.id DESC
     ''');
     return rows.map(PurchaseRow.fromMap).toList();
@@ -276,7 +282,10 @@ class OperationsService {
       );
 
   Future<List<ExpenseRow>> expenses() async {
-    final rows = await _db.query('SELECT * FROM expenses ORDER BY date DESC, id DESC');
+    final rows = await _db.query(
+      "SELECT * FROM expenses WHERE COALESCE(cancelled_at, '') = '' "
+      'ORDER BY date DESC, id DESC',
+    );
     return rows.map(ExpenseRow.fromMap).toList();
   }
 
@@ -1350,5 +1359,580 @@ class OperationsService {
     });
     _changed();
     return id;
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  // إلغاء عملية مسجّلة (reversal)
+  //
+  // A wrong operation is not edited, it is cancelled: the row stays in the
+  // database marked cancelled, its effect on stock, balances and the treasury
+  // is undone, and `reversals` records who cancelled it and why.
+  // ════════════════════════════════════════════════════════════════
+
+  static String _str(Object? v) => v?.toString() ?? '';
+
+  Future<void> _recordReversal({
+    required String docType,
+    required int docId,
+    String? docRef,
+    String? reason,
+    double amount = 0,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    await _db.insert('reversals', {
+      'doc_type': docType,
+      'doc_id': docId,
+      'doc_ref': docRef,
+      'reason': reason,
+      'amount': amount,
+      'reversed_by': reversedBy,
+      'reversed_by_name': reversedByName,
+      'reversed_at': _now(),
+    });
+  }
+
+  /// Cancels one row of [table] by id, keeping the record.
+  Future<void> _cancelRow(String table, int id, int? reversedBy) async {
+    await _db.update(
+      table,
+      {'cancelled_at': _now(), 'cancelled_by': reversedBy},
+      'id = ?',
+      [id],
+    );
+  }
+
+  /// The reversals recorded for a document type, newest first. Settings shows
+  /// them so every cancellation can be traced to the person who made it.
+  Future<List<Map<String, Object?>>> reversals({int limit = 200}) => _db.query(
+        'SELECT * FROM reversals ORDER BY reversed_at DESC LIMIT $limit',
+      );
+
+  /// Cancels any operation the operations page lists, by its ledger kind.
+  Future<void> reverseOperation({
+    required String kind,
+    required int docId,
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    switch (kind) {
+      case 'sale':
+        return reverseInvoice(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'purchase':
+        return reversePurchase(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'supplier_payment':
+        return reverseSupplierPayment(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'collection':
+        return reverseCollection(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'sale_return':
+        return reverseSaleReturn(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'expense':
+        return reverseExpense(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'capital_deposit':
+      case 'withdrawal':
+        return reverseTreasuryEntry(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      case 'transfer_out':
+      case 'transfer_in':
+        return reverseTransfer(docId,
+            reason: reason, reversedBy: reversedBy, reversedByName: reversedByName);
+      default:
+        throw const OperationException('لا يمكن إلغاء هذا النوع من العمليات');
+    }
+  }
+
+  /// A sale invoice: the goods come back at their frozen cost, the customer's
+  /// balance and the cash taken with the invoice go back, and the invoice stays
+  /// on record as ملغاة.
+  Future<void> reverseInvoice(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM invoices WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('الفاتورة غير موجودة');
+    final inv = rows.first;
+    if (_str(inv['status']) == 'cancelled' || _str(inv['cancelled_at']).isNotEmpty) {
+      throw const OperationException('الفاتورة ملغاة بالفعل');
+    }
+    final amount = (inv['amount'] as num?)?.toDouble() ?? 0.0;
+    final paid = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+    final customerId = inv['customer_id'] as int?;
+    final hubId = (inv['hub_id'] as int?) ?? AppConfig.mainWarehouseId;
+    final number = _str(inv['invoice_number']);
+    final now = _now();
+
+    final lines = await _db.query('SELECT * FROM sale_lines WHERE invoice_id = ?', [id]);
+    final fallbackWac = (inv['cost_snapshot'] as num?)?.toDouble() ??
+        (inv['unit_price'] as num?)?.toDouble() ??
+        0.0;
+
+    await _db.runInTransaction((txn) async {
+      if (lines.isEmpty) {
+        // An invoice recorded before sale_lines existed: put its quantity back
+        // at the frozen cost it carries.
+        final productId = inv['product_id'] as int?;
+        final quantity = (inv['quantity'] as num?)?.toDouble() ?? 0.0;
+        if (productId != null && quantity > 0) {
+          await _restoreStock(
+            txn,
+            hubId: hubId,
+            productId: productId,
+            quantity: quantity,
+            unitCost: fallbackWac,
+            ref: _ref('RVN'),
+            docId: id,
+            date: _str(inv['date']),
+          );
+        }
+      } else {
+        for (final l in lines) {
+          await _restoreStock(
+            txn,
+            hubId: (l['hub_id'] as int?) ?? hubId,
+            productId: l['product_id'] as int,
+            quantity: (l['quantity'] as num?)?.toDouble() ?? 0.0,
+            unitCost: (l['wac_at_sale'] as num?)?.toDouble() ?? fallbackWac,
+            ref: _ref('RVN'),
+            docId: id,
+            date: _str(inv['date']),
+          );
+        }
+      }
+
+      if (customerId != null) {
+        await txn.rawUpdate(
+          'UPDATE customers SET tomato_amount = COALESCE(tomato_amount, 0) - ?, '
+          'paid_amount = COALESCE(paid_amount, 0) - ? WHERE id = ?',
+          [amount, paid, customerId],
+        );
+      }
+
+      await txn.update(
+        'invoices',
+        {
+          'status': 'cancelled',
+          'cancelled_at': now,
+          'cancelled_by': reversedBy,
+          'remaining_amount': 0.0,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+
+      // The cash taken with this invoice is part of it, not a separate entry.
+      await txn.rawUpdate(
+        "UPDATE treasury_transactions SET cancelled_at = ?, cancelled_by = ? "
+        "WHERE related_type = 'invoice' AND related_id = ? "
+        "AND COALESCE(cancelled_at, '') = ''",
+        [now, reversedBy, id],
+      );
+    });
+
+    await _recordReversal(
+      docType: 'invoice',
+      docId: id,
+      docRef: number,
+      reason: reason,
+      amount: amount,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  /// Puts [quantity] back into a hub and into the company average cost.
+  Future<void> _restoreStock(
+    Transaction txn, {
+    required int hubId,
+    required int productId,
+    required double quantity,
+    required double unitCost,
+    required String ref,
+    required int docId,
+    required String date,
+  }) async {
+    if (quantity <= 0) return;
+    final currentQty = await _db.getHubStock(hubId, productId, txn);
+    await _db.upsertHubStock(txn, hubId, productId, currentQty + quantity);
+    final wacRow = await _db.getProductWac(productId, txn);
+    final prevQty = (wacRow?['total_quantity'] as num?)?.toDouble() ?? 0.0;
+    final prevVal = (wacRow?['total_value'] as num?)?.toDouble() ?? 0.0;
+    final newQty = prevQty + quantity;
+    final newVal = prevVal + quantity * unitCost;
+    final newWac = newQty > 0 ? newVal / newQty : unitCost;
+    await _db.updateProductWac(txn, productId, newWac, newQty, newVal);
+    await txn.insert('inventory_movements', {
+      'movement_ref': ref,
+      'movement_type': 'reversal_in',
+      'product_id': productId,
+      'source_hub_id': null,
+      'dest_hub_id': hubId,
+      'quantity': quantity,
+      'wac_at_movement': unitCost,
+      'value_moved': quantity * unitCost,
+      'related_doc_id': docId,
+      'related_doc_type': 'reversal',
+      'posted_date': date,
+      'posted_by': null,
+      'node_id': 'A',
+      'sync_status': 'local',
+      'created_at': _now(),
+    });
+  }
+
+  /// Takes [quantity] back out of a hub and out of the company average cost.
+  Future<void> _takeStockBack(
+    Transaction txn, {
+    required int hubId,
+    required int productId,
+    required double quantity,
+    required double unitCost,
+    required String ref,
+    required int docId,
+    required String date,
+  }) async {
+    if (quantity <= 0) return;
+    final currentQty = await _db.getHubStock(hubId, productId, txn);
+    if (currentQty + 0.0001 < quantity) {
+      throw OperationException(
+        'لا يمكن الإلغاء: الكمية اتصرفت من المخزن. المتاح ${Fmt0.q(currentQty)}',
+      );
+    }
+    await _db.upsertHubStock(txn, hubId, productId, currentQty - quantity);
+    final wacRow = await _db.getProductWac(productId, txn);
+    final prevQty = (wacRow?['total_quantity'] as num?)?.toDouble() ?? 0.0;
+    final prevVal = (wacRow?['total_value'] as num?)?.toDouble() ?? 0.0;
+    final newQty = prevQty - quantity < 0 ? 0.0 : prevQty - quantity;
+    final newVal = prevVal - quantity * unitCost;
+    final newWac = newQty > 0 ? (newVal < 0 ? 0.0 : newVal) / newQty : 0.0;
+    await _db.updateProductWac(txn, productId, newWac, newQty, newVal < 0 ? 0.0 : newVal);
+    await txn.insert('inventory_movements', {
+      'movement_ref': ref,
+      'movement_type': 'reversal_out',
+      'product_id': productId,
+      'source_hub_id': hubId,
+      'dest_hub_id': null,
+      'quantity': quantity,
+      'wac_at_movement': unitCost,
+      'value_moved': quantity * unitCost,
+      'related_doc_id': docId,
+      'related_doc_type': 'reversal',
+      'posted_date': date,
+      'posted_by': null,
+      'node_id': 'A',
+      'sync_status': 'local',
+      'created_at': _now(),
+    });
+  }
+
+  /// A purchase invoice: the goods leave the hub again at the cost they came
+  /// in at, and the supplier balance drops by the whole invoice.
+  Future<void> reversePurchase(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM purchase_documents WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('فاتورة الشراء غير موجودة');
+    final doc = rows.first;
+    if (_str(doc['cancelled_at']).isNotEmpty || _str(doc['status']) == 'cancelled') {
+      throw const OperationException('فاتورة الشراء ملغاة بالفعل');
+    }
+    final hubId = (doc['hub_id'] as int?) ?? AppConfig.mainWarehouseId;
+    final number = _str(doc['document_number']);
+    final total = (doc['total_amount'] as num?)?.toDouble() ?? 0.0;
+    final date = _str(doc['purchase_date']);
+    final lines = await _db.query(
+      'SELECT * FROM purchase_lines WHERE purchase_id = ?',
+      [id],
+    );
+
+    await _db.runInTransaction((txn) async {
+      for (final l in lines) {
+        await _takeStockBack(
+          txn,
+          hubId: hubId,
+          productId: l['product_id'] as int,
+          quantity: (l['quantity'] as num?)?.toDouble() ?? 0.0,
+          unitCost: (l['effective_unit_cost'] as num?)?.toDouble() ??
+              (l['unit_cost'] as num?)?.toDouble() ??
+              0.0,
+          ref: _ref('RVP'),
+          docId: id,
+          date: date,
+        );
+      }
+      await txn.update(
+        'purchase_documents',
+        {
+          'status': 'cancelled',
+          'cancelled_at': _now(),
+          'cancelled_by': reversedBy,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    });
+
+    await _recordReversal(
+      docType: 'purchase',
+      docId: id,
+      docRef: number,
+      reason: reason,
+      amount: total,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  Future<void> reverseSupplierPayment(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM supplier_payments WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('السداد غير موجود');
+    final row = rows.first;
+    if (_str(row['cancelled_at']).isNotEmpty) {
+      throw const OperationException('السداد ملغى بالفعل');
+    }
+    await _cancelRow('supplier_payments', id, reversedBy);
+    await _recordReversal(
+      docType: 'supplier_payment',
+      docId: id,
+      docRef: _str(row['payment_ref']),
+      reason: reason,
+      amount: (row['amount'] as num?)?.toDouble() ?? 0.0,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  /// A customer collection: the money goes back out and the invoices it settled
+  /// are reopened, newest first, until the amount is used up.
+  Future<void> reverseCollection(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM payments WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('التحصيل غير موجود');
+    final row = rows.first;
+    if (_str(row['cancelled_at']).isNotEmpty) {
+      throw const OperationException('التحصيل ملغى بالفعل');
+    }
+    final amount = (row['amount'] as num?)?.toDouble() ?? 0.0;
+    final customerId = row['customer_id'] as int?;
+
+    await _db.runInTransaction((txn) async {
+      if (customerId != null) {
+        await txn.rawUpdate(
+          'UPDATE customers SET paid_amount = COALESCE(paid_amount, 0) - ? WHERE id = ?',
+          [amount, customerId],
+        );
+        var left = amount;
+        final paid = await txn.query(
+          'invoices',
+          where: "customer_id = ? AND paid_amount > 0 AND COALESCE(status, '') != 'cancelled'",
+          whereArgs: [customerId],
+          orderBy: 'date DESC, id DESC',
+        );
+        for (final inv in paid) {
+          if (left <= 0) break;
+          final invPaid = (inv['paid_amount'] as num?)?.toDouble() ?? 0.0;
+          final take = left >= invPaid ? invPaid : left;
+          left -= take;
+          final newPaid = invPaid - take;
+          final total = (inv['amount'] as num?)?.toDouble() ?? 0.0;
+          final newRem = total - newPaid;
+          await txn.update(
+            'invoices',
+            {
+              'paid_amount': newPaid,
+              'remaining_amount': newRem < 0 ? 0.0 : newRem,
+              'status': newRem <= 0.0001 ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid'),
+            },
+            where: 'id = ?',
+            whereArgs: [inv['id']],
+          );
+        }
+      }
+      await txn.update(
+        'payments',
+        {'cancelled_at': _now(), 'cancelled_by': reversedBy},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    });
+
+    await _recordReversal(
+      docType: 'collection',
+      docId: id,
+      docRef: _str(row['payment_number']),
+      reason: reason,
+      amount: amount,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  /// A customer return: the goods go back out of the hub, the customer's
+  /// balance goes back up, and any cash refund is cancelled with it.
+  Future<void> reverseSaleReturn(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM sale_returns WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('المرتجع غير موجود');
+    final ret = rows.first;
+    if (_str(ret['cancelled_at']).isNotEmpty) {
+      throw const OperationException('المرتجع ملغى بالفعل');
+    }
+    final total = (ret['total_amount'] as num?)?.toDouble() ?? 0.0;
+    final refundCash = (ret['refund_cash'] as int?) == 1;
+    final customerId = ret['customer_id'] as int?;
+    final hubId = (ret['hub_id'] as int?) ?? AppConfig.mainWarehouseId;
+    final date = _str(ret['return_date']);
+    final lines = await _db.query(
+      'SELECT * FROM sale_return_lines WHERE return_id = ?',
+      [id],
+    );
+
+    await _db.runInTransaction((txn) async {
+      for (final l in lines) {
+        await _takeStockBack(
+          txn,
+          hubId: hubId,
+          productId: l['product_id'] as int,
+          quantity: (l['quantity'] as num?)?.toDouble() ?? 0.0,
+          unitCost: (l['wac_at_return'] as num?)?.toDouble() ?? 0.0,
+          ref: _ref('RVR'),
+          docId: id,
+          date: date,
+        );
+      }
+      if (customerId != null) {
+        await txn.rawUpdate(
+          'UPDATE customers SET tomato_amount = COALESCE(tomato_amount, 0) + ?, '
+          'paid_amount = COALESCE(paid_amount, 0) + ? WHERE id = ?',
+          [total, refundCash ? total : 0.0, customerId],
+        );
+      }
+      await txn.update(
+        'sale_returns',
+        {'cancelled_at': _now(), 'cancelled_by': reversedBy},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      await txn.rawUpdate(
+        "UPDATE treasury_transactions SET cancelled_at = ?, cancelled_by = ? "
+        "WHERE related_type = 'sale_return' AND related_id = ? "
+        "AND COALESCE(cancelled_at, '') = ''",
+        [_now(), reversedBy, id],
+      );
+    });
+
+    await _recordReversal(
+      docType: 'sale_return',
+      docId: id,
+      docRef: _str(ret['return_number']),
+      reason: reason,
+      amount: total,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  Future<void> reverseExpense(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM expenses WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('المصروف غير موجود');
+    final row = rows.first;
+    if (_str(row['cancelled_at']).isNotEmpty) {
+      throw const OperationException('المصروف ملغى بالفعل');
+    }
+    await _cancelRow('expenses', id, reversedBy);
+    await _recordReversal(
+      docType: 'expense',
+      docId: id,
+      docRef: _str(row['category']),
+      reason: reason,
+      amount: (row['amount'] as num?)?.toDouble() ?? 0.0,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  Future<void> reverseTreasuryEntry(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM treasury_transactions WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('العملية غير موجودة');
+    final row = rows.first;
+    if (_str(row['cancelled_at']).isNotEmpty) {
+      throw const OperationException('العملية ملغاة بالفعل');
+    }
+    await _cancelRow('treasury_transactions', id, reversedBy);
+    await _recordReversal(
+      docType: 'treasury',
+      docId: id,
+      docRef: _str(row['transaction_ref']),
+      reason: reason,
+      amount: (row['amount'] as num?)?.toDouble() ?? 0.0,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
+  }
+
+  Future<void> reverseTransfer(
+    int id, {
+    String? reason,
+    int? reversedBy,
+    String? reversedByName,
+  }) async {
+    final rows = await _db.query('SELECT * FROM cash_transfers WHERE id = ?', [id]);
+    if (rows.isEmpty) throw const OperationException('التحويل غير موجود');
+    final row = rows.first;
+    if (_str(row['cancelled_at']).isNotEmpty) {
+      throw const OperationException('التحويل ملغى بالفعل');
+    }
+    await _cancelRow('cash_transfers', id, reversedBy);
+    await _recordReversal(
+      docType: 'transfer',
+      docId: id,
+      docRef: _str(row['notes']),
+      reason: reason,
+      amount: (row['amount'] as num?)?.toDouble() ?? 0.0,
+      reversedBy: reversedBy,
+      reversedByName: reversedByName,
+    );
+    _changed();
   }
 }

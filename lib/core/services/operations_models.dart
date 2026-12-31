@@ -641,6 +641,7 @@ class LedgerTotals {
 class LedgerRow {
   const LedgerRow({
     required this.kind,
+    this.docId = 0,
     required this.date,
     required this.ref,
     required this.party,
@@ -653,6 +654,7 @@ class LedgerRow {
 
   factory LedgerRow.fromMap(Map<String, Object?> m) => LedgerRow(
         kind: _s(m['kind']),
+        docId: (m['doc_id'] as num?)?.toInt() ?? 0,
         date: _s(m['date']),
         ref: _s(m['ref']),
         party: _s(m['party']),
@@ -664,6 +666,9 @@ class LedgerRow {
       );
 
   final String kind;
+
+  /// The id of the document behind this line, so it can be cancelled.
+  final int docId;
   final String date;
   final String ref;
   final String party;

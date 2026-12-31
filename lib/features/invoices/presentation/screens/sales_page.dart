@@ -217,6 +217,14 @@ class _SalesPageState extends State<SalesPage> {
                       ),
                     ),
                   ),
+                  TableColumnDef(
+                    title: 'إجراءات',
+                    minWidth: 70,
+                    cell: (ctx, r) => ReverseIconButton(
+                      allowed: di.sl<SessionService>().isAdmin,
+                      onPressed: () => _reverseSale(ctx, r),
+                    ),
+                  ),
                 ],
               )
             else
@@ -255,6 +263,33 @@ class _SalesPageState extends State<SalesPage> {
           );
         },
       ),
+    );
+  }
+
+  /// Cancels a sale invoice (admin only): stock comes back, the customer
+  /// balance and the cash taken with it go back, and the invoice stays on
+  /// record as ملغاة.
+  Future<void> _reverseSale(BuildContext context, SaleRow sale) async {
+    final session = di.sl<SessionService>();
+    final ops = di.sl<OperationsService>();
+    await confirmReverse(
+      context,
+      what: 'فاتورة ${sale.number}',
+      onConfirm: (reason) async {
+        try {
+          await ops.reverseInvoice(
+            sale.id,
+            reason: reason,
+            reversedBy: session.user?.id,
+            reversedByName: session.userName,
+          );
+          if (context.mounted) showMessage(context, 'تم إلغاء الفاتورة');
+        } on OperationException catch (e) {
+          if (context.mounted) showMessage(context, e.message, error: true);
+        } catch (e) {
+          if (context.mounted) showMessage(context, 'تعذر الإلغاء: $e', error: true);
+        }
+      },
     );
   }
 
