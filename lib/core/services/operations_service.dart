@@ -181,9 +181,18 @@ class OperationsService {
       );
 
   Future<List<CustomerRow>> customers() async {
-    final rows = await _db.query(
-      'SELECT * FROM customers WHERE COALESCE(is_archived, 0) = 0 ORDER BY name',
-    );
+    final rows = await _db.query('''
+      SELECT c.*,
+        COALESCE((SELECT MAX(substr(i.date, 1, 10)) FROM invoices i
+                  WHERE i.customer_id = c.id
+                    AND COALESCE(i.cancelled_at, '') = ''), '') AS last_invoice,
+        COALESCE((SELECT MAX(substr(COALESCE(p.date, p.created_at), 1, 10))
+                  FROM payments p WHERE p.customer_id = c.id
+                    AND COALESCE(p.cancelled_at, '') = ''), '') AS last_payment
+      FROM customers c
+      WHERE COALESCE(c.is_archived, 0) = 0
+      ORDER BY c.name
+    ''');
     return rows.map(CustomerRow.fromMap).toList();
   }
 

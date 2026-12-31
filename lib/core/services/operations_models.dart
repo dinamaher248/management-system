@@ -335,16 +335,22 @@ class CustomerRow {
     required this.openingDebt,
     required this.totalSales,
     required this.totalPaid,
+    this.lastActivity = '',
   });
 
-  factory CustomerRow.fromMap(Map<String, Object?> m) => CustomerRow(
-        id: m['id'] as int,
-        name: _s(m['name']),
-        phone: _s(m['phone']),
-        openingDebt: _d(m['opening_tomato_debt']),
-        totalSales: _d(m['tomato_amount']),
-        totalPaid: _d(m['paid_amount']),
-      );
+  factory CustomerRow.fromMap(Map<String, Object?> m) {
+    final invoice = _s(m['last_invoice']);
+    final payment = _s(m['last_payment']);
+    return CustomerRow(
+      id: m['id'] as int,
+      name: _s(m['name']),
+      phone: _s(m['phone']),
+      openingDebt: _d(m['opening_tomato_debt']),
+      totalSales: _d(m['tomato_amount']),
+      totalPaid: _d(m['paid_amount']),
+      lastActivity: invoice.compareTo(payment) >= 0 ? invoice : payment,
+    );
+  }
 
   final int id;
   final String name;
@@ -355,6 +361,40 @@ class CustomerRow {
 
   /// Credit (آجل) still owed by the customer.
   double get balance => openingDebt + totalSales - totalPaid;
+
+  /// The date of the last invoice or collection, or '' when there is none.
+  final String lastActivity;
+}
+
+/// The customer page filter: a name or phone search, the state of the credit,
+/// and a date range over the last invoice or collection. Every part is
+/// optional, so leaving them all empty shows everyone.
+bool customerMatchesFilter(
+  CustomerRow c, {
+  String query = '',
+  int? creditState,
+  String? from,
+  String? to,
+}) {
+  final q = query.trim();
+  if (q.isNotEmpty) {
+    final hit = c.name.toLowerCase().contains(q.toLowerCase()) ||
+        c.phone.contains(q);
+    if (!hit) return false;
+  }
+  switch (creditState) {
+    case 1:
+      if (c.balance <= 0.0001) return false;
+    case 2:
+      if (c.balance > 0.0001) return false;
+    case 3:
+      if (c.balance >= -0.0001) return false;
+  }
+  if (from != null || to != null) {
+    if (c.lastActivity.isEmpty) return false;
+    if (!inIsoRange(c.lastActivity, from: from, to: to)) return false;
+  }
+  return true;
 }
 
 class SalesPageData {
